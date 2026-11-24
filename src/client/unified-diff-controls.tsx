@@ -247,6 +247,8 @@ export function DiffSearchControls({
 
 interface DiffReferenceMenuProps {
   readonly selection: DiffSelectionController
+  readonly onCollapseFile?: (() => void) | undefined
+  readonly fileLabel: string
   readonly commentEnabled: boolean
   readonly commentsBusy: boolean
 }
@@ -271,13 +273,15 @@ function editorResultText(result: ReviewLocationResult): string {
 /** Display actions without owning selection or request state. */
 export function DiffReferenceMenu({
   selection,
+  onCollapseFile,
+  fileLabel,
   commentEnabled,
   commentsBusy,
 }: DiffReferenceMenuProps) {
   const { reference, referenceNotice, editorResult, editorBusy, menuPoint, menuOwner } = selection
   return (
     <>
-      {reference && (
+      {(reference || onCollapseFile) && (
         <Menu
           open={menuPoint !== null}
           portal
@@ -289,37 +293,46 @@ export function DiffReferenceMenu({
         >
           <div ref={menuOwner} role="presentation" onContextMenu={event => event.preventDefault()}>
             <strong className={css.referenceMenuHeading}>
-              {t('referenceRange', {
+              {reference ? t('referenceRange', {
                 side: t(reference.side === 'old' ? 'diffOld' : 'diffNew'),
                 start: reference.line!,
                 end: reference.endLine,
-              })}
+              }) : fileLabel}
             </strong>
-            <MenuItemButton onSelect={() => void selection.copySelectedContent()}>
-              {t('referenceCopyContent')}
-            </MenuItemButton>
-            <MenuItemButton onSelect={() => void selection.copyReference(false)}>
-              {t('referenceCopy')}
-            </MenuItemButton>
-            <MenuItemButton onSelect={() => void selection.copyReference(true)}>
-              {t('referenceCopyPath')}
-            </MenuItemButton>
-            {commentEnabled && (
+            {reference && (
               <>
-                <MenuItemButton disabled={commentsBusy} onSelect={selection.commentSelection}>
-                  {t('referenceComment')}
+                <MenuItemButton onSelect={() => void selection.copySelectedContent()}>
+                  {t('referenceCopyContent')}
                 </MenuItemButton>
-                <MenuItemButton
-                  disabled={editorBusy}
-                  onSelect={() => void selection.openSelection()}
-                >
-                  {t(editorBusy ? 'editorOpening' : 'editorOpenSelection')}
+                <MenuItemButton onSelect={() => void selection.copyReference(false)}>
+                  {t('referenceCopy')}
+                </MenuItemButton>
+                <MenuItemButton onSelect={() => void selection.copyReference(true)}>
+                  {t('referenceCopyPath')}
+                </MenuItemButton>
+                {commentEnabled && (
+                  <>
+                    <MenuItemButton disabled={commentsBusy} onSelect={selection.commentSelection}>
+                      {t('referenceComment')}
+                    </MenuItemButton>
+                    <MenuItemButton
+                      disabled={editorBusy}
+                      onSelect={() => void selection.openSelection()}
+                    >
+                      {t(editorBusy ? 'editorOpening' : 'editorOpenSelection')}
+                    </MenuItemButton>
+                  </>
+                )}
+                <MenuItemButton separatorBefore onSelect={selection.clearSelection}>
+                  {t('referenceClear')}
                 </MenuItemButton>
               </>
             )}
-            <MenuItemButton separatorBefore onSelect={selection.clearSelection}>
-              {t('referenceClear')}
-            </MenuItemButton>
+            {onCollapseFile && (
+              <MenuItemButton separatorBefore={reference !== null} onSelect={onCollapseFile}>
+                {t('collapseCurrentFile')}
+              </MenuItemButton>
+            )}
             {referenceNotice && (
               <p className={css.referenceNotice} role="status">
                 {t(referenceNotice)}

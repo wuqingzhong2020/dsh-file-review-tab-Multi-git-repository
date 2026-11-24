@@ -42,10 +42,12 @@ interface DiffSearchControlsProps {
 export declare function DiffSearchControls({ input, query, setQuery, side, setSide, caseSensitive, toggleCase, wholeWord, toggleWholeWord, matches, truncated, matchIndex, activeMatch, moveMatch, closeSearch, }: DiffSearchControlsProps): import("react").JSX.Element;
 interface DiffReferenceMenuProps {
     readonly selection: DiffSelectionController;
+    readonly onCollapseFile?: (() => void) | undefined;
+    readonly fileLabel: string;
     readonly commentEnabled: boolean;
     readonly commentsBusy: boolean;
 }
 /** Display actions without owning selection or request state. */
-export declare function DiffReferenceMenu({ selection, commentEnabled, commentsBusy, }: DiffReferenceMenuProps): import("react").JSX.Element;
+export declare function DiffReferenceMenu({ selection, onCollapseFile, fileLabel, commentEnabled, commentsBusy, }: DiffReferenceMenuProps): import("react").JSX.Element;
 export {};
 //# sourceMappingURL=unified-diff-controls.d.ts.map

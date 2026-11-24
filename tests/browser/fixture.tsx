@@ -22,8 +22,13 @@ const comments = [{ id: 'fixture-comment', anchor, text: lang === 'zh' ? '请先
 localStorage.setItem(`${packageName}:comments:${sessionId}`, JSON.stringify({ version: 1, comments }))
 const packet = { package: packageName, version: 1, sessionId, batchId: 'e8f5ec8f-5f0d-4d83-939a-a362d1e9dd97', comments, context: lang === 'zh' ? '仓库 core · service.ts · 新版本 L2\n代码：return validate(input)\n意见：请先校验输入，再返回结果。' : 'Repository core · service.ts · new version L2\nCode: return validate(input)\nOpinion: Validate the input before returning the result.' }
 const rawPacket = `<dsh_review package="${packageName}" version="1">\n${JSON.stringify(packet)}\n</dsh_review>\n\n${lang === 'zh' ? '请按这些意见修改。' : 'Please apply these comments.'}`
-const oldText = 'export function review(input) {\n  return input\n}\n'
-const newText = 'export function review(input) {\n  return validate(input)\n}\n'
+const collapseRows = Number(new URLSearchParams(location.search).get('collapseRows') || 0)
+const oldText = collapseRows > 0
+  ? Array.from({ length: collapseRows }, (_, i) => `export const oldValue${i} = ${i}\n`).join('')
+  : 'export function review(input) {\n  return input\n}\n'
+const newText = collapseRows > 0
+  ? Array.from({ length: collapseRows }, (_, i) => `export const newValue${i} = ${i + 1}\n`).join('')
+  : 'export function review(input) {\n  return validate(input)\n}\n'
 let gitNewText = newText
 let gitListReads = 0
 let gitDiffReads = 0

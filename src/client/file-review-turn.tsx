@@ -38,6 +38,7 @@ import { AggregateCopyButton } from './AggregateCopyButton.tsx'
 import type { AggregateDiffFile } from './aggregate-diff.ts'
 import { localizeReviewMessage } from './message-locales.ts'
 import { useFilePathMenu } from './use-file-path-menu.tsx'
+import { useFileCollapse } from './use-file-collapse.ts'
 
 interface FileReviewExpansion {
   readonly expanded: ReadonlySet<string>
@@ -349,6 +350,7 @@ function FileReviewFile({
     ownerOfReviewFile(view, path)
   const key = stateKey(turn.turn, file.path)
   const isOpen = expanded.has(key)
+  const folding = useFileCollapse(isOpen, () => toggleExpanded(key))
   const state = states.get(key)
   const reversible = isReversible(file) && canOperateFile(view, file.path)
   const fileAction: FileReviewAction = state === 'undone' ? 'redo' : 'undo'
@@ -374,31 +376,41 @@ function FileReviewFile({
       key={file.path}
       className={css.fileItem}
       ref={element => {
+        folding.fileRef.current = element
         if (element === null) rowRefs.current.delete(key)
         else rowRefs.current.set(key, element)
       }}
     >
       <div
-        className={css.fileRow}
+        ref={folding.headerRef}
+        className={`${css.fileRow} ${isOpen ? css.stickyFileRow : ''}`}
         role="button"
         tabIndex={0}
         title={file.path}
         aria-expanded={isOpen}
         onContextMenu={pathMenu.onContextMenu}
         onClick={() => {
-          toggleExpanded(key)
+          folding.toggle()
         }}
         onKeyDown={event => {
+          if (event.target !== event.currentTarget) return
           pathMenu.onKeyDown(event)
           if (event.defaultPrevented) return
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault()
-            toggleExpanded(key)
+            folding.toggle()
           }
         }}
       >
         <FileReviewChevron open={isOpen} />
-        <span className={css.fileName}>{commentTarget.path}</span>
+        <span className={css.fileName}>
+          {isOpen && commentTarget.repositoryName && <span className={css.fileRepository}>{commentTarget.repositoryName} / </span>}
+          {commentTarget.path}
+        </span>
+        {isOpen && <button type="button" className={`${css.smallButton} ${css.collapseFileButton}`} onClick={event => {
+          event.stopPropagation()
+          folding.collapse()
+        }}>{t('collapseFile')}</button>}
         {file.deleted !== true && file.diffs.length > 0 && file.diffs.every(diff => diff.recordId) && (
           <span
             className={css.stateBadge}
@@ -454,7 +466,7 @@ function FileReviewFile({
         <div className={css.diffWrap}>
           {file.note && <p role="status">{localizeReviewMessage(file.note)}</p>}
           <LazyDiff>
-            <FileReviewDiff sessionId={sessionId} file={file} target={commentTarget} />
+            <FileReviewDiff sessionId={sessionId} file={file} target={commentTarget} onCollapseFile={folding.collapse} />
           </LazyDiff>
         </div>
       )}
@@ -467,10 +479,12 @@ function FileReviewDiff({
   sessionId,
   file,
   target,
+  onCollapseFile,
 }: {
   readonly sessionId: string
   readonly file: SessionFileChange
   readonly target: ReviewCommentTarget
+  readonly onCollapseFile: () => void
 }) {
   if (file.deleted === true) return <p className={css.diffUnavailable}>{t('deletedHint')}</p>
   if (file.diffs.length === 0) return <p className={css.diffUnavailable}>{t('unavailable')}</p>
@@ -490,6 +504,7 @@ function FileReviewDiff({
       }}
       className={css.reviewDiff}
       reviewTarget={target}
+      onCollapseFile={onCollapseFile}
     />
   )
 }

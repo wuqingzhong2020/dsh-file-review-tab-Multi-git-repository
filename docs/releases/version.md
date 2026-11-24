@@ -6,6 +6,7 @@ Release notes and validation records are maintained in this file, with the newes
 
 ## 目录 / Contents
 
+- [v0.3.9](#v039)
 - [v0.3.8](#v038)
 - [v0.3.7](#v037)
 - [v0.3.6](#v036)
@@ -20,7 +21,26 @@ Release notes and validation records are maintained in this file, with the newes
 - [v0.1.1](#v011)
 - [v0.1.0](#v010)
 
+## v0.3.9
+
+**2026-11-20 · 会话审查默认本会话并自动补齐历史 / Session review opens on the whole session**
+
+- 文件审查面板的默认范围由「上一轮」改为「本会话」，打开即按轮次列出全部工具改动，不必先切换下拉框。
+- 面板可见时自动向后分页加载历史（`loadOlder`，每页按轮次对齐，上限 60 页）：客户端首屏只带最近约两轮，长会话中较早轮次的改动因此不再缺失；加载期间逐步出现更早轮次，不阻塞当前轮次。
+- 「上一轮」「待确认」及五种 Git 范围的语义不变；「上一轮」仍只显示最近一轮，最近一轮没有文件改动时为空，不回退到更早轮次。
+- 修复：最后一轮只是总结性回复时面板显示为空；轮次较多时只能看到最近两轮，早期对 `QJ_R6.h`／`QJ_R6.cpp` 等文件的改动在面板中不可见。
+- 验证：类型检查、Node 测试、双语文档校验、构建与打包校验通过。管理插件保持 `0.1.4`。
+
 ## v0.3.8
+
+**2026-10-28 · 同版本更新：快速收起长文件 / Same-version update: collapse long files**
+
+- Git 与会话审查的已展开文件标题吸顶，显示所属仓库与文件路径，并提供「收起文件」按钮。
+- 代码、行号及差异空白区域的右键菜单增加「收起当前文件」，无需先选中文字；收起后仅调整审查内容区的滚动位置并将焦点返回文件标题，保留其他文件的展开状态和输入框自身的右键操作。
+- 插件版本保持 `0.3.8`，管理插件保持 `0.1.4`。
+- 验证：类型检查与构建、200 项 Node 测试、双语文档校验通过；12 项新增 Chromium 交互测试及 12 项相关回归测试通过，覆盖两种语言、Git／会话范围、统一／并排布局、标题切换、收起定位与焦点、无选区／键盘菜单、400px 窄栏、大文件虚拟化以及刷新／会话重置。
+
+Expanded file headings stick within the review content area and offer **Collapse file**. Code, line-number and empty-diff context menus offer **Collapse current file** without requiring a text selection. Collapse restores the file heading and keyboard focus without scrolling the sidebar shell or collapsing other files. Input context menus remain intact. Keep review plugin `0.3.8` and manager `0.1.4`.
 
 - 2026-10-23 同版本更新：代码选区右键菜单新增「复制选中的内容」，拖选时复制精确字符，行号选区复制整行；保留缩进、换行，排除路径、行号和差异符号。版本保持 `0.3.8`。
 - 2026-10-23 same-version update: add **Copy selected content** for exact dragged text or complete line-number selections, preserving whitespace without reference metadata. Version remains `0.3.8`.

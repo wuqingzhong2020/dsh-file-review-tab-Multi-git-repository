@@ -71,6 +71,7 @@ interface UnifiedDiffProps {
   readonly showFileHeaders?: boolean | undefined
   readonly reviewTarget?: ReviewCommentTarget | undefined
   readonly sourceKey?: string | undefined
+  readonly onCollapseFile?: (() => void) | undefined
 }
 
 type DiffSide = 'old' | 'new'
@@ -106,6 +107,7 @@ export function UnifiedDiff({
   showFileHeaders = true,
   reviewTarget,
   sourceKey,
+  onCollapseFile,
 }: UnifiedDiffProps) {
   useReviewLocale()
   const preferences = useDiffViewPreferences()
@@ -242,6 +244,11 @@ export function UnifiedDiff({
       (event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey)
     if (!editable && contextMenuShortcut) {
       if (selection.showKeyboardMenu(event.target)) event.preventDefault()
+      else if (onCollapseFile && container.current) {
+        const rect = container.current.getBoundingClientRect()
+        selection.showFileMenu(container.current, Math.max(12, rect.left + 40), Math.max(12, Math.min(window.innerHeight - 12, rect.top + 40)))
+        event.preventDefault()
+      }
       return
     }
     const shortcut = preferences.searchShortcut
@@ -514,6 +521,9 @@ export function UnifiedDiff({
         if (event.button === 0 && !insideMenu) selection.selectedByDrag()
       }}
       onContextMenu={event => {
+        if (!(event.target instanceof Element) || event.target.closest(
+          '[role="menu"], input, textarea, select, [contenteditable="true"], button:not([data-reference-number-side])',
+        )) return
         const clicked = selection.contextRow(event.target)
         if (
           clicked &&
@@ -524,8 +534,12 @@ export function UnifiedDiff({
             event.clientX,
             event.clientY,
           )
-        )
+        ) {
           event.preventDefault()
+        } else if (onCollapseFile && container.current) {
+          selection.showFileMenu(container.current, event.clientX, event.clientY)
+          event.preventDefault()
+        }
       }}
       className={`${css.unifiedBlock} ${showFileHeaders ? '' : css.unifiedEmbedded} ${reviewTarget ? css.commentEnabled : ''} ${preferences.wrap ? css.wrapLines : ''} ${className ?? ''}`}
       style={style}
@@ -574,6 +588,8 @@ export function UnifiedDiff({
       )}
       <DiffReferenceMenu
         selection={selection}
+        onCollapseFile={onCollapseFile}
+        fileLabel={[reviewTarget?.repositoryName, reviewTarget?.path ?? diffs[0]?.path].filter(Boolean).join(' / ')}
         commentEnabled={interactions !== null}
         commentsBusy={interactions?.snapshot.busy ?? false}
       />

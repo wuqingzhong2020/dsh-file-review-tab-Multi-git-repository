@@ -1,5 +1,7 @@
 # dsh-file-review-tab-multi-git-repository
 
+While reading a long diff, the expanded file heading stays at the top of the content area. Click **Collapse file**, or right-click code or empty diff space and choose **Collapse current file**, without selecting text first. Collapsing returns focus and the viewport to that file heading and preserves other expanded files. Available in Git and session reviews, in unified and split layouts.
+
 Git repositories and ordinary directories now share managed targets, discovery and Host admission. The target selector adds **Current project directory**, aggregating Git repositories, ordinary directories and undisclosed boundaries inside one project. See the [user guide](docs/USER_GUIDE.en.md) for filtering and file-scoped confirmation.
 
 Repository management now belongs to **[dsh-multi-git-repo-manager v0.1.4](https://github.com/wuqingzhong2020/dsh-multi-git-repo-manager)**. This plugin pins `0.1.4` and uses its shared service for repository scope. Install and enable both plugins; project configuration uses `dsh-multi-git-repo.json` with the v2 schema. See [management and review boundaries](docs/ARCHITECTURE.md#5-管理契约与业务边界).

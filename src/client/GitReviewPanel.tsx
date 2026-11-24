@@ -299,7 +299,7 @@ export function GitReviewPanel({ ctx, sessionId, mode, visible, tick, repository
           </small>
         ) : null}
       </div>
-      <div className={css.body}>
+      <div className={css.body} data-review-scroll="">
         {error && (
           <p className={`${css.notice} ${css.noticeError}`} role="alert">
             {localizeReviewMessage(error)}

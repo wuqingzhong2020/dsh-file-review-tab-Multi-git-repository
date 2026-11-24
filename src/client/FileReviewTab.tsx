@@ -96,7 +96,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
   const updateReview = useCallback(() => setTick(value => value + 1), [])
   const [workspace, setWorkspace] = useState<ManagedWorkspace | null>(null)
   const [repositoryFilter, setRepositoryFilter] = useState('*')
-  const [reviewMode, setReviewMode] = useState<ReviewMode>('last-turn')
+  const [reviewMode, setReviewMode] = useState<ReviewMode>('session')
   const lastSessionMode = useRef<ReviewMode>('session')
   /** The current project root bounds the whole-project selection. */
   const projectRoot = workspace?.project?.root ?? workspace?.targets[0]?.path ?? cwd ?? ''
@@ -124,7 +124,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
   useEffect(() => {
     setWorkspace(null)
     setRepositoryFilter('*')
-    setReviewMode('last-turn')
+    setReviewMode('session')
     setPendingPages(1)
     setCollapsedRepositories(new Set())
     setExpanded(new Set())
@@ -493,7 +493,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
             repositoryFilter={gitRepositoryFilter(repositoryFilter)}
           />
         ) : (
-          <div className={css.body} ref={bodyRef}>
+          <div className={css.body} ref={bodyRef} data-review-scroll="">
             {scopeBehavior.pagination === 'pending' && (
               <p className={css.pendingHint}>{t('reviewPendingHint')}</p>
             )}

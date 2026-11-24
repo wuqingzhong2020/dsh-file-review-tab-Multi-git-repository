@@ -234,8 +234,11 @@ A selection cannot mix before and after versions, span files, or cross gaps in r
 | Comment on selection | Opens the comment editor at the start of the range; see section 10 |
 | Open selection in external IDE | Checks current disk content and locates after-version code; see section 9 |
 | Clear selection | Removes the current range selection |
+| Collapse current file | Collapses this file's diff and returns to its heading, preserving other expanded files |
 
 Copy actions write to the clipboard without replacing the current conversation draft. Paste the result where you need it.
+
+**Quickly collapse a long file:** expanded file headings stick to the top of the content area while reading. Click **Collapse file**, or right-click code, line numbers or empty diff space and choose **Collapse current file**, without selecting text first. When no valid line reference exists, only the file action appears. Focus returns to the file heading; press Enter to reopen it. Git/session reviews, unified/split layouts and virtualized large files are supported. Comment inputs retain their own context menus.
 
 ## 8. Settings and appearance
 

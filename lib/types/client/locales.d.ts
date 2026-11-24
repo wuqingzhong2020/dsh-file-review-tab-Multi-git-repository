@@ -127,6 +127,8 @@ export declare const zh: {
     readonly open: "打开 {name}";
     readonly copy: "复制差异";
     readonly copyAbsolutePath: "复制路径";
+    readonly collapseFile: "收起文件";
+    readonly collapseCurrentFile: "收起当前文件";
     readonly copyRelativePath: "复制相对路径";
     readonly copied: "已复制";
     readonly showUnchanged: "显示 {count} 行未更改内容";

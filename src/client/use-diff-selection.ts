@@ -175,6 +175,13 @@ export function useDiffSelection({
     return true
   }
 
+  const showFileMenu = (origin: HTMLElement, x: number, y: number) => {
+    menuOrigin.current = origin
+    setSelection(null)
+    clearFeedback()
+    setMenuPoint({ x, y })
+  }
+
   const showKeyboardMenu = (target: EventTarget | null) => {
     const clicked = contextRow(target)
     const location = clicked?.location ?? selected?.end
@@ -366,6 +373,7 @@ export function useDiffSelection({
     closeMenu,
     contextRow,
     showMenu,
+    showFileMenu,
     showKeyboardMenu,
     selectLine,
     selectedByDrag,
