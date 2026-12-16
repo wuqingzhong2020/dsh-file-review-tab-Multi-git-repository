@@ -388,16 +388,16 @@ These actions restore files on disk. The plugin checks content, permissions and 
 
 ### 12.3 Resetting the current session review
 
-1. Wait until the session, queued messages, comment sends, and file operations finish.
-2. Click **Reset** in **Last turn / This session / Pending review**. Git comparison scopes hide the button.
-3. Review the dialog: reset permanently deletes local drafts, submitted opinions and discussions, confirmations, and archive state for every repository in this session, including opinions from Git scopes. The repository filter does not narrow this action.
+1. Click **Reset** at any time in **Last turn / This session / Pending review**. Git comparison scopes hide the button.
+2. If the entire session has no file changes to reset, you’ll see a notice. All data and turn numbers stay unchanged. If the session has file changes, the confirmation dialog opens even when the current filter or pending list shows no files.
+3. Check the scope in the dialog. Reset permanently deletes local drafts, submitted opinions and discussions, confirmations, and archive state for every repository in this session, including opinions from Git scopes.
 4. Choose **Confirm reset**. Cancel, close, or Escape leaves all data unchanged.
 
 Reset cannot be undone. The review list, badge, and input comment summary clear together. Existing feedback references expire; remove and reattach them. Opinions, replies, and file summaries already in conversation history remain. Input prose and other attachments, actual files, Git state, project configuration, reading preferences, and other sessions are preserved. Old file-card review and undo/reapply actions explain that the review was reset.
 
 The next turn with file changes displays as **Turn 1**. Later numbers follow actual session-turn gaps, including turns without file changes. Refresh and restart preserve the starting point; another reset starts over. New changes may appear immediately after a reset.
 
-Hover a disabled button for the reason. Reset requires working local storage, cross-window locks, an idle session, and ready history. A failed reset preserves the old data and shows the reason; retry after the cause is resolved.
+When you confirm, the plugin checks for running or queued session work, comment submissions, and file operations. It also checks that local storage, cross-window locks, and session history are available. If a check or the reset fails, the plugin preserves existing data and shows the reason. Retry once the issue is resolved.
 
 ## 13. Long sessions, large files, and special files
 

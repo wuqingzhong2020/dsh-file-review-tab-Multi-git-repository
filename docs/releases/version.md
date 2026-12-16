@@ -6,6 +6,7 @@ Release notes and validation records are maintained in this file, with the newes
 
 ## 目录 / Contents
 
+- [v0.3.10](#v0310)
 - [v0.3.9](#v039)
 - [v0.3.8](#v038)
 - [v0.3.7](#v037)
@@ -20,6 +21,21 @@ Release notes and validation records are maintained in this file, with the newes
 - [v0.1.2](#v012) · [验证记录 / Validation](#v012-验证记录)
 - [v0.1.1](#v011)
 - [v0.1.0](#v010)
+
+## v0.3.10
+
+**2026-12-16 · 会话审查重置与性能优化 / Session review reset and performance**
+
+- 接受从 0 开始的会话事件序号，修复加载完整历史后「重置」一直变灰的问题。
+- 「上一轮」「本会话」「待确认」都可以点击「重置」。整个会话没有可重置的文件改动时只显示提示，原记录和轮次编号保持不变。
+- 即使当前列表为空，只要会话有文件改动，仍可打开确认框。确认时检查会话、消息队列、存储和跨窗口锁，失败时可重试。
+- 长会话共用轮次索引，按需补齐历史。待确认列表每轮只解析一次确认记录，多个窗口分别确认同一轮的不同文件时保留各自的操作。
+- 批量检查文件状态和补录历史，避免在文本更新时重复请求。重发审查意见时，新请求独立跟踪回复和状态。
+- 展开 Git 差异时只读取目标文件内容，修复文件名含方括号时可能混入其他文件差异的问题。
+
+Reset now recognizes session history starting at event 0. It stays clickable in Last turn, This session, and Pending review. With no file changes in the session, a notice appears and all records and turn numbers stay intact. An empty filtered list still allows a session-wide reset. The plugin checks session activity, pending messages, storage, and locks when you confirm.
+
+Long sessions share a turn index and load history on demand. Pending review decodes confirmations once per turn and preserves separate file decisions across windows. Status checks and history requests run in batches. Resent feedback tracks its new request independently. Opening a Git diff reads only the selected file’s content and treats brackets in its path literally.
 
 ## v0.3.9
 

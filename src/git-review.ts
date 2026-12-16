@@ -102,7 +102,9 @@ async function readUntrackedFile(
 }
 
 function textLineCount(text: string): number {
-  return text === '' ? 0 : text.replace(/\n$/, '').split('\n').length
+  let count = text === '' || text.endsWith('\n') ? 0 : 1
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) count++
+  return count
 }
 
 /** Without HEAD, the combined view treats each remaining disk file as added. */
@@ -113,24 +115,22 @@ async function includeUnbornWorkingTreeChanges(
 ): Promise<void> {
   const names = await runReviewGit(root, ['diff', ...GIT_DIFF_FLAGS, '--name-status', '-z', '--'])
   const unstaged = parseGitNames(names, root)
+  const staged = new Set(files.map(file => file.path))
   for (const file of unstaged) {
-    if (!files.some(item => item.path === file.path)) files.push(file)
+    if (!staged.has(file.path)) files.push(file)
   }
   const approved = new Set(await admit(files.map(file => file.path)))
   for (let index = files.length - 1; index >= 0; index--) {
     const file = files[index]!
     if (!approved.has(file.path)) { files.splice(index, 1); continue }
-    let content
     try {
-      content = await readUntrackedFile(root, file.path)
+      // A staged addition may have disappeared from disk before the first commit.
+      await lstat(resolveRepositoryFile(root, file.path))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       files.splice(index, 1)
       continue
     }
-    file.added = textLineCount(content.text)
-    file.removed = 0
-    file.binary = content.binary
     file.untracked = true
     file.status = 'A'
   }
@@ -140,31 +140,36 @@ async function appendUntrackedFiles(root: string, files: GitReviewFile[], admit:
   const names = (await runReviewGit(root, ['ls-files', '--others', '--exclude-standard', '-z']))
     .split('\0')
     .filter(Boolean)
+  // Git reports an embedded repository as a directory, not a changed file.
   const paths = await admit(names.filter(path => !path.endsWith('/')))
   if (paths.length + files.length > MAX_FILES) {
     throw new Error(`Review exceeds ${MAX_FILES} files; select a smaller scope`)
   }
+  const seen = new Set(files.map(file => file.path))
   for (const path of paths) {
-    // Git reports an embedded repository as a directory, not a changed file.
-    if (path.endsWith('/')) continue
-    if (files.some(item => item.path === path)) continue
-    const content = await readUntrackedFile(root, path)
+    if (seen.has(path)) continue
+    seen.add(path)
     files.push({
       repository: root,
       path,
       status: '?',
-      added: textLineCount(content.text),
+      added: 0,
       removed: 0,
-      binary: content.binary,
+      binary: false,
       untracked: true,
     })
   }
+}
+
+function comparisonPaths(file: GitReviewFile): string[] {
+  return file.oldPath ? [file.oldPath, file.path] : [file.path]
 }
 
 async function listChangedFiles(
   root: string,
   request: GitReviewRequest,
   admit: AdmitGitPaths,
+  detailPath?: string,
 ): Promise<{ files: GitReviewFile[]; comparison: string; args: string[] }> {
   request = await resolveDefaultBranchRequest(root, request)
   const comparison = await resolveGitComparison(root, request)
@@ -179,15 +184,6 @@ async function listChangedFiles(
   const parsed = parseGitNames(names, root)
   const approved = new Set(await admit(parsed.flatMap(file => [file.path, ...(file.oldPath ? [file.oldPath] : [])])))
   const files = parsed.filter(file => approved.has(file.path) && (!file.oldPath || approved.has(file.oldPath)))
-  const numstat = await runReviewGit(root, [
-    'diff',
-    ...GIT_DIFF_FLAGS,
-    ...comparison.args,
-    '--numstat',
-    '-z',
-    '--',
-  ])
-  applyGitNumstat(numstat, files)
   // An unborn HEAD requires index + worktree changes to obtain the combined view.
   if (request.mode === 'uncommitted' && comparison.args.includes('--cached')) {
     await includeUnbornWorkingTreeChanges(root, files, admit)
@@ -197,7 +193,26 @@ async function listChangedFiles(
   }
   if (files.length > MAX_FILES)
     throw new Error(`Review exceeds ${MAX_FILES} files; select a smaller scope`)
-  return { files, comparison: comparison.comparison, args: comparison.args }
+  // Always validate the full comparison, including both sides of renames and the
+  // file budget. A lazy detail request only needs the selected file's contents.
+  const selected = detailPath === undefined ? files : files.filter(file => file.path === detailPath)
+  const tracked = selected.filter(file => !file.untracked)
+  if (tracked.length) {
+    const numstat = await runReviewGit(root, [
+      '--literal-pathspecs', 'diff', ...GIT_DIFF_FLAGS, ...comparison.args, '--numstat', '-z', '--',
+      ...(detailPath === undefined ? [] : comparisonPaths(tracked[0]!)),
+    ])
+    applyGitNumstat(numstat, tracked)
+  }
+  if (detailPath === undefined) {
+    for (const file of selected) {
+      if (!file.untracked) continue
+      const content = await readUntrackedFile(root, file.path)
+      file.added = textLineCount(content.text)
+      file.binary = content.binary
+    }
+  }
+  return { files: selected, comparison: comparison.comparison, args: comparison.args }
 }
 
 async function loadRepositoryMetadata(
@@ -284,45 +299,34 @@ export async function gitReviewDiff(
   const filename = resolveRepositoryFile(repo.path, request.path)
   const [owner] = await resolveTargetPaths(workspace, cwd, [filename])
   if (owner?.state !== 'managed' || owner.target?.kind !== 'git' || pathKey(owner.target.path) !== pathKey(repo.path)) throw new Error('File belongs to another target or an unmanaged boundary')
-  const changes = await listChangedFiles(repo.path, request, gitPathAdmission(workspace, cwd, repo.path))
-  const file = changes.files.find(item => item.path === request.path)
+  const changes = await listChangedFiles(repo.path, request, gitPathAdmission(workspace, cwd, repo.path), request.path)
+  const file = changes.files[0]
   if (!file) throw new Error('This file changed; refresh the review')
-  if (file.binary) {
+  const content = file.untracked ? await readUntrackedFile(repo.path, file.path) : undefined
+  if (file.binary || content?.binary) {
     return { diffs: [], binary: true, note: 'Binary, symbolic link, or file exceeds 2 MiB' }
   }
-  if (file.untracked) {
-    const content = await readUntrackedFile(repo.path, file.path)
+  if (content) {
     return {
-      diffs: content.binary
-        ? []
-        : [
-            {
-              path: resolve(repo.path, file.path),
-              oldText: null,
-              newText: content.text,
-              oldStart: 1,
-              newStart: 1,
-            },
-          ],
-      binary: content.binary,
+      diffs: [{ path: filename, oldText: null, newText: content.text, oldStart: 1, newStart: 1 }],
+      binary: false,
       note: '',
     }
   }
   // Keep the actual comparison's full context. The client displays three lines
   // initially and reveals twenty at a time without reading a different version.
   const patch = await runReviewGit(repo.path, [
-    'diff',
+    '--literal-pathspecs', 'diff',
     ...GIT_DIFF_FLAGS,
     ...changes.args,
     '--unified=2147483647',
     '--',
-    ...(file.oldPath ? [file.oldPath] : []),
-    file.path,
+    ...comparisonPaths(file),
   ])
-  const diffs = parseGitTextDiffs(patch, resolve(repo.path, file.path))
+  const diffs = parseGitTextDiffs(patch, filename)
   return {
     diffs,
-    binary: /Binary files|GIT binary patch/.test(patch),
+    binary: !diffs.length && /^(?:Binary files .* differ|GIT binary patch)$/m.test(patch),
     note: diffs.length ? '' : 'Rename or file mode change; no text difference',
   }
 }

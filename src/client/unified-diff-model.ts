@@ -54,9 +54,24 @@ export function splitDiffRows(lines: readonly UnifiedLine[]): SplitDiffRow[] {
   return rows
 }
 
-export function hunkLines(diff: ProducedFileDiff): UnifiedLine[] {
-  const oldLines = diff.oldText === null ? [] : diffContentLines(diff.oldText)
-  const changes = diffArrays(oldLines, diffContentLines(diff.newText))
+// File, turn and panel headers share counts. Never keep full line arrays for collapsed files.
+const counts = new WeakMap<ProducedFileDiff, UnifiedDiffStats>()
+function lineChanges(diff: ProducedFileDiff) {
+  const { oldText, newText } = diff
+  const changes = diffArrays(oldText === null ? [] : diffContentLines(oldText), diffContentLines(newText))
+  let added = 0
+  let removed = 0
+  for (const change of changes) {
+    if (change.added) added += change.value.length
+    if (change.removed) removed += change.value.length
+  }
+  const stats = { added, removed }
+  counts.set(diff, stats)
+  return { changes, stats }
+}
+
+function numberedHunk(diff: ProducedFileDiff) {
+  const { changes, stats } = lineChanges(diff)
   const lines: UnifiedLine[] = []
   let oldNumber = diff.oldStart ?? 1
   let newNumber = diff.newStart ?? 1
@@ -67,7 +82,11 @@ export function hunkLines(diff: ProducedFileDiff): UnifiedLine[] {
       else lines.push({ kind: 'context', oldNumber: oldNumber++, newNumber: newNumber++, text })
     }
   }
-  return lines
+  return { lines, ...stats }
+}
+
+export function hunkLines(diff: ProducedFileDiff): UnifiedLine[] {
+  return numberedHunk(diff).lines
 }
 
 function collapsedRows(lines: readonly UnifiedLine[], contextLines: number, hunkIndex: number): UnifiedRow[] {
@@ -98,18 +117,17 @@ export function buildUnifiedHunks(diffs: readonly ProducedFileDiff[], contextLin
   let previousOldEnd = 1
   let previousNewEnd = 1
   return diffs.map((diff, index) => {
-    const lines = hunkLines(diff)
+    const { lines, added, removed } = numberedHunk(diff)
     const oldStart = diff.oldStart ?? 1
     const newStart = diff.newStart ?? 1
     const unchangedBefore = diff.oldStart !== undefined && diff.newStart !== undefined
       ? Math.max(0, Math.min(oldStart - (diff.path === previousPath ? previousOldEnd : 1), newStart - (diff.path === previousPath ? previousNewEnd : 1))) : 0
     previousPath = diff.path
-    previousOldEnd = oldStart + lines.filter(line => line.oldNumber !== null).length
-    previousNewEnd = newStart + lines.filter(line => line.newNumber !== null).length
+    previousOldEnd = oldStart + lines.length - added
+    previousNewEnd = newStart + lines.length - removed
     return {
       lines, rows: collapsedRows(lines, contextLines, index), unchangedBefore,
-      added: lines.filter(line => line.kind === 'add').length,
-      removed: lines.filter(line => line.kind === 'del').length,
+      added, removed,
     }
   })
 }
@@ -214,9 +232,10 @@ export function unifiedDiffText(diffs: readonly ProducedFileDiff[]): string {
 export function summarizeDiffs(diffs: readonly ProducedFileDiff[]): UnifiedDiffStats {
   let added = 0
   let removed = 0
-  for (const diff of diffs) for (const line of hunkLines(diff)) {
-    if (line.kind === 'add') added++
-    if (line.kind === 'del') removed++
+  for (const diff of diffs) {
+    const stats = counts.get(diff) ?? lineChanges(diff).stats
+    added += stats.added
+    removed += stats.removed
   }
   return { added, removed }
 }

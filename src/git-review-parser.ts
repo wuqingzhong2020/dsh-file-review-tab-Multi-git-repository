@@ -5,7 +5,7 @@ import type { GitReviewFile, GitReviewRepository } from './git-review-types.ts'
 
 export function parseGitNames(output: string, repository: string): GitReviewFile[] {
   const fields = output.split('\0')
-  const files: GitReviewFile[] = []
+  const files = new Map<string, GitReviewFile>()
   for (let index = 0; index < fields.length - 1; ) {
     const status = fields[index++]!
     if (!status) continue
@@ -14,12 +14,12 @@ export function parseGitNames(output: string, repository: string): GitReviewFile
     const path = renamedOrCopied ? fields[index++]! : firstPath
     if (!path) throw new Error('Incomplete Git name-status output')
 
-    const existing = files.find(file => file.path === path)
+    const existing = files.get(path)
     if (existing) {
       if (status[0] === 'U') existing.status = 'U'
       continue
     }
-    files.push({
+    files.set(path, {
       repository,
       path,
       ...(renamedOrCopied ? { oldPath: firstPath } : {}),
@@ -30,11 +30,12 @@ export function parseGitNames(output: string, repository: string): GitReviewFile
       untracked: false,
     })
   }
-  return files
+  return [...files.values()]
 }
 
 export function applyGitNumstat(output: string, files: GitReviewFile[]): void {
   const fields = output.split('\0')
+  const byPath = new Map(files.map(file => [file.path, file]))
   for (let index = 0; index < fields.length - 1; ) {
     const record = fields[index++]!
     const match = /^([^\t]+)\t([^\t]+)\t(.*)$/s.exec(record)
@@ -45,7 +46,7 @@ export function applyGitNumstat(output: string, files: GitReviewFile[]): void {
       index++
       path = fields[index++]!
     }
-    const file = files.find(item => item.path === path)
+    const file = byPath.get(path)
     if (file) {
       file.binary = match[1] === '-'
       file.added = Number(match[1]) || 0

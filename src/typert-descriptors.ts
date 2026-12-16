@@ -1,4 +1,5 @@
 import { FILE_REVIEW_SERVICE_NAME } from './service-names.ts'
+import { RECORDED_BATCH_SIZE, REVIEW_BATCH_FILES, REVIEW_FILE_HUNKS, REVIEW_HUNK_TEXT_LIMIT, REVIEW_REQUEST_BYTES } from './change-types.ts'
 /** Strict Typert codecs shared by the Host and browser contribution artifacts. */
 
 import { z } from 'zod'
@@ -26,8 +27,8 @@ const locationResultSchema = z.object({
 
 const diffSchema = z.object({
   path: z.string().min(1).max(4096),
-  oldText: z.string().max(1024 * 1024).nullable(),
-  newText: z.string().max(1024 * 1024),
+  oldText: z.string().max(REVIEW_HUNK_TEXT_LIMIT).nullable(),
+  newText: z.string().max(REVIEW_HUNK_TEXT_LIMIT),
   oldStart: z.number().int().min(1).optional(),
   newStart: z.number().int().min(1).optional(),
   recordId: z.string().uuid().optional(),
@@ -38,10 +39,10 @@ const requestSchema = z.object({
   action: z.enum(['undo', 'redo']),
   files: z.array(z.object({
     path: z.string().min(1).max(4096),
-    diffs: z.array(diffSchema).max(4000),
-  })).max(256),
+    diffs: z.array(diffSchema).max(REVIEW_FILE_HUNKS),
+  })).max(REVIEW_BATCH_FILES),
 }).refine(
-  value => new TextEncoder().encode(JSON.stringify(value)).length <= 16 * 1024 * 1024,
+  value => new TextEncoder().encode(JSON.stringify(value)).length <= REVIEW_REQUEST_BYTES,
   'Review request exceeds the 16 MiB budget',
 )
 
@@ -85,7 +86,7 @@ const recordedMutationSchema = z.object({
 })
 
 const recordedRequestSchema = z.object({
-  rootCallIds: z.array(z.string().max(256)).max(4000),
+  rootCallIds: z.array(z.string().max(256)).max(RECORDED_BATCH_SIZE),
 })
 
 const recordedResultSchema = z.object({

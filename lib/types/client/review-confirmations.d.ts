@@ -16,6 +16,8 @@ export interface ReviewConfirmationSnapshot {
     readonly storageError: boolean;
 }
 export declare function parseConfirmations(raw: string): ReadonlyMap<number, string>;
+/** Apply only this window's changed paths. Removing its last decision need not remove the whole turn. */
+export declare function mergeConfirmations(before: string, after: string, latest: string): string;
 /** Session-local review decisions; confirming never writes project files or Git. */
 export declare class ReviewConfirmationStore {
     private snapshot;

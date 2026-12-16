@@ -17,15 +17,13 @@ interface FileReviewActionOptions {
     readonly generation: string;
     readonly visible: boolean;
     readonly isGitMode: boolean;
-    readonly flat: readonly FlatChange[];
     readonly inspectable: readonly FlatChange[];
-    readonly flatKey: string;
     readonly tick: number;
     readonly showNotice: (tone: 'success' | 'error', key: CopyKey, details?: string) => void;
     readonly state: FileReviewActionState;
 }
 /** Inspect displayed changes and serialize per-turn/per-file undo and redo. */
-export declare function useFileReviewActions({ sessions, sessionId, generation, visible, isGitMode, flat, inspectable, flatKey, tick, showNotice, state, }: FileReviewActionOptions): {
+export declare function useFileReviewActions({ sessions, sessionId, generation, visible, isGitMode, inspectable, tick, showNotice, state, }: FileReviewActionOptions): {
     states: ReadonlyMap<string, FileReviewFileState>;
     statusPending: boolean;
     busyKey: string | null;

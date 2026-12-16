@@ -1,7 +1,7 @@
 /** One session's authoritative review state, with atomic reset and generation fencing. */
 import { parseReviewComments } from './review-comments.ts'
 import { parseReviewDiscussions } from './review-discussions.ts'
-import { parseConfirmations } from './review-confirmations.ts'
+import { mergeConfirmations, parseConfirmations } from './review-confirmations.ts'
 
 export interface ReviewResetPoint {
   readonly boundarySeq: number
@@ -70,29 +70,37 @@ function parsePayload(raw: string): Payload {
   return value
 }
 interface SliceUpdate { slice: ReviewSlice; before: string; after: string; generation: string }
+const REQUEST_FIELDS = new Set(['requestId', 'state', 'error', 'turn', 'userSeq', 'replies', 'readSeq'])
 /** Merge item deltas into the latest slice; concurrent additions in other windows survive. */
 function mergeSlice(update: SliceUpdate, latest: string): string {
   if (update.slice === 'archive') return update.after
-  const field = update.slice === 'comments' ? 'comments' : update.slice === 'discussions' ? 'records' : 'confirmed'
+  if (update.slice === 'confirmations') return mergeConfirmations(update.before, update.after, latest)
+  const field = update.slice === 'comments' ? 'comments' : 'records'
   const previous = JSON.parse(update.before)[field] as unknown[]
   const next = JSON.parse(update.after)[field] as unknown[]
   const current = JSON.parse(latest)
-  const key = (item: unknown): string => update.slice === 'confirmations'
-    ? String((item as unknown[])[0]) : (item as { id: string }).id
+  const key = (item: unknown): string => (item as { id: string }).id
   const before = new Map(previous.map(item => [key(item), item]))
   const after = new Map(next.map(item => [key(item), item]))
   const merged = new Map((current[field] as unknown[]).map(item => [key(item), item]))
   for (const id of before.keys()) if (!after.has(id)) merged.delete(id)
   for (const [id, item] of after) {
     if (before.has(id) && JSON.stringify(before.get(id)) === JSON.stringify(item)) continue
-    if (!before.has(id) || !merged.has(id) || update.slice === 'confirmations') {
+    if (!before.has(id) || !merged.has(id)) {
       merged.set(id, item)
-    } else if (JSON.stringify(before.get(id)) !== JSON.stringify(item)) {
+    } else {
       const previousItem = before.get(id) as Record<string, unknown>
       const nextItem = item as Record<string, unknown>
       const currentItem = { ...(merged.get(id) as Record<string, unknown>) }
-      for (const field of new Set([...Object.keys(previousItem), ...Object.keys(nextItem)])) {
-        if (JSON.stringify(previousItem[field]) === JSON.stringify(nextItem[field])) continue
+      const retry = update.slice === 'discussions' && nextItem.requestId !== previousItem.requestId
+      const otherRetry = update.slice === 'discussions' && currentItem.requestId !== previousItem.requestId
+      const fields = new Set([...Object.keys(previousItem), ...Object.keys(nextItem)])
+      // A new request replaces all attempt-specific fields, including unseen late admissions.
+      if (retry) for (const name of REQUEST_FIELDS) fields.add(name)
+      for (const field of fields) {
+        if ((retry || otherRetry) && REQUEST_FIELDS.has(field)) {
+          if (!retry) continue
+        } else if (JSON.stringify(previousItem[field]) === JSON.stringify(nextItem[field])) continue
         if (field in nextItem) currentItem[field] = nextItem[field]
         else delete currentItem[field]
       }
@@ -193,7 +201,15 @@ export class ReviewSessionState {
     return {
       getItem: () => this.snapshot.slices[slice],
       hasError: () => this.snapshot.error !== null,
-      subscribe: listener => this.subscribe(listener),
+      subscribe: listener => {
+        let last = this.snapshot
+        return this.subscribe(() => {
+          const previous = last
+          last = this.snapshot
+          if (last.slices[slice] !== previous.slices[slice] || last.generation !== previous.generation
+            || last.ready !== previous.ready || last.error !== previous.error || last.invalid !== previous.invalid) listener()
+        })
+      },
       setItem: (_key, raw) => {
         if (this.resetting) throw new Error('Review reset is in progress')
         validateSlice(slice, raw)

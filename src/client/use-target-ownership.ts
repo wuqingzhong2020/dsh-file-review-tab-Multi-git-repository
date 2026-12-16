@@ -9,9 +9,14 @@ import { resolveSessionPath, type TurnFileChanges } from './session-changes.ts'
 interface TargetRemote { resolveTargetPaths(paths: string[]): Promise<RemoteResult<TargetPathResolution[]>> }
 /** Epoch fenced Host ownership. No directory inference from browser labels grants access. */
 export function useTargetOwnership(sessions: ISessions, sessionId: string, cwd: string | undefined, visible: boolean, workspace: ManagedWorkspace | null, turns: readonly TurnFileChanges[]) {
-  const pathsKey = JSON.stringify([...new Set(turns.flatMap(turn => turn.files.map(file => file.path)))])
+  const pathsKey = useMemo(() => {
+    const paths = new Set<string>()
+    for (const turn of turns) for (const file of turn.files) paths.add(file.path)
+    return JSON.stringify([...paths])
+  }, [turns])
   const [result, setResult] = useState<{ key: string; owners: ReadonlyMap<string, TargetPathResolution> } | null>(null)
-  const key = JSON.stringify([sessionId, cwd, workspace?.workspaceRevision, pathsKey])
+  const key = useMemo(() => JSON.stringify([sessionId, cwd, workspace?.workspaceRevision, pathsKey]),
+    [sessionId, cwd, workspace?.workspaceRevision, pathsKey])
   useEffect(() => {
     if (!visible || workspace === null) return
     let active = true
@@ -20,7 +25,7 @@ export function useTargetOwnership(sessions: ISessions, sessionId: string, cwd: 
     if (!paths.length) { setResult({ key, owners: new Map() }); return }
     void (async () => {
       const owners = new Map<string, TargetPathResolution>()
-      for (let offset = 0; offset < paths.length; offset += 512) {
+      for (let offset = 0; active && offset < paths.length; offset += 512) {
         const batch = paths.slice(offset, offset + 512)
         const response = await remote?.resolveTargetPaths(batch.map(path => resolveSessionPath(cwd, path)))
         if (!response?.ok) return

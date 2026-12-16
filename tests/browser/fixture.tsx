@@ -32,13 +32,14 @@ const newText = collapseRows > 0
 let gitNewText = newText
 let gitListReads = 0
 let gitDiffReads = 0
+const reviewReads = { recorded: 0, status: 0, inspectedText: '' }
 const gitTexts = new Map<string, string>()
 const gitPaths = new Map<string, string[]>()
 const gitFailures = new Set<string>()
 const gitRequests: { lists: any[]; diffs: any[] } = { lists: [], diffs: [] }
 let gitHold: { repository: string; promise: Promise<void>; release: () => void } | undefined
 const snapshot = observable({ nodes: [...['core/service.ts', 'web/service.ts'], ...(managed ? ['local/plain.ts', 'unknown/unmanaged.ts'] : [])].map((path, i) => ({ kind: 'tool-result', seq: i + 1, callId: `call-${i}`, isError: false, call: { callId: `call-${i}`, name: 'edit', argsRaw: JSON.stringify({ file_path: path, old_string: oldText, new_string: newText }) } })), turnEnds: new Map([[1, 4]]), partial: null, runningCalls: [] })
-const events = observable({ entries: [1, 2, 3, 4].map(seq => ({ type: 'event', event: { seq } })), hasMore: false })
+const events = observable({ entries: [0, 1, 2, 3, 4].map(seq => ({ type: 'event', event: { seq } })), hasMore: false })
 const inputState = observable({ draft: lang === 'zh' ? '请保持现有接口。' : 'Keep the existing interface.', draftRev: 1, phase: 'plain', occurrences: [], attachmentIds: ['image-fixture'] })
 const pending = observable({ pendingSubmissions: [], running: false, removed: false, blank: false, awaitingFirstTurn: false,
   openState: 'open', openError: null, loadingOlder: false, hasMore: false })
@@ -81,8 +82,12 @@ const managerRemote = {
 }
 const remote = {
   apply: async request => { applyPaths = request.files.map(file => file.path); return { ok: true, value: { files: request.files.map(file => ({ path: file.path, state: request.action === 'undo' ? 'undone' : 'applied', changed: true })) } } },
-  recorded: async () => ({ ok: true, value: { mutations: [] } }),
-  status: async (request) => ({ ok: true, value: { files: request.files.map(file => ({ path: file.path, state: 'applied', changed: false })) } }),
+  recorded: async () => { reviewReads.recorded++; return { ok: true, value: { mutations: [] } } },
+  status: async (request) => {
+    reviewReads.status++
+    reviewReads.inspectedText = request.files[0]?.diffs[0]?.newText ?? ''
+    return { ok: true, value: { files: request.files.map(file => ({ path: file.path, state: 'applied', changed: false })) } }
+  },
   userGuideDocument: async (language) => ({ ok: true, value: await (await fetch(`/guide/${language}`)).json() }),
   gitReview: async request => {
     gitListReads++
@@ -120,6 +125,13 @@ const inbox = observable({ 'next-turn': [], 'next-step': [] })
 const binding = { sessionId, ctx: scope, eventSource: events, session: { ...pending,
   projections: { faceOf: () => inbox }, loadThrough: async () => {} } }
 ;(window as any).__reviewResetFixture = {
+  noChanges(blank: boolean) {
+    if (blank) {
+      pending.set({ ...pending.getSnapshot(), blank: true, openState: 'cold' })
+      events.set({ entries: [], hasMore: false })
+    }
+    snapshot.set({ ...snapshot.getSnapshot(), nodes: [], turnEnds: blank ? new Map() : new Map([[1, 4]]) })
+  },
   busy(value: boolean) { pending.set({ ...pending.getSnapshot(), running: value }); snapshot.set({ ...snapshot.getSnapshot() }) },
   queued(value: boolean) { inbox.set({ 'next-turn': value ? [{}] : [], 'next-step': [] }); snapshot.set({ ...snapshot.getSnapshot() }) },
   change() {
@@ -205,6 +217,17 @@ function Fixture() {
   </>
 }
 Object.assign(window, { fixture: { form, inputState, seats, tabTypes, effects, source: () => source,
+  reviewReads: () => ({ ...reviewReads }),
+  publishSnapshot: (updatedText?: string) => {
+    const current = snapshot.getSnapshot()
+    const nodes = current.nodes.slice()
+    if (updatedText) {
+      const first = nodes[0]!
+      const argsRaw = JSON.stringify({ ...JSON.parse(first.call.argsRaw), new_string: updatedText })
+      nodes[0] = { ...first, call: { ...first.call, argsRaw } }
+    }
+    snapshot.set({ ...current, nodes })
+  },
   updateGitText: (text: string, repository?: string) => { if (repository) gitTexts.set(repository, text); else gitNewText = text },
   updateGitFiles: (repository: string, paths: string[]) => { gitPaths.set(repository, paths) },
   failGitUpdate: (repository: string, fail: boolean) => { if (fail) gitFailures.add(repository); else gitFailures.delete(repository) },

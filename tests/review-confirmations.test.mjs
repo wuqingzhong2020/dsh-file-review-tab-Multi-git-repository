@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ReviewConfirmationStore, isTurnConfirmed, pendingTurnChanges, turnConfirmationRevision } from '../src/client/review-confirmations.ts'
+import { ReviewConfirmationStore, fileConfirmationRevision, isTurnConfirmed, pendingTurnChanges, turnConfirmationRevision } from '../src/client/review-confirmations.ts'
 import { ReviewCommentStore, commentAnchorKey, fileCommentAnchor, parseReviewComments } from '../src/client/review-comments.ts'
 
 function storage() {
@@ -67,6 +67,39 @@ test('confirmation applies only to selected files and leaves hidden files pendin
   store.setConfirmed(full, true)
   assert.deepEqual(pendingTurnChanges([full], store.getSnapshot().confirmed), [])
   assert.notEqual(turnConfirmationRevision(full), turnConfirmationRevision(fragment))
+})
+
+test('one decision lookup per turn, hashing only selected files once across repeated reads', () => {
+  const store = new ReviewConfirmationStore(storage(), 'session-a')
+  const full = turn(1, ['a.ts', 'b.ts', 'c.ts'])
+  const reads = []
+  full.files = full.files.map(file => ({
+    path: file.path,
+    get diffs() { reads.push(file.path); return file.diffs },
+  }))
+  const fragment = { ...full, files: full.files.slice(0, 2) }
+  assert.equal(pendingTurnChanges([full], new Map())[0], full)
+  assert.deepEqual(reads, [])
+  store.setConfirmed(fragment, true, full)
+  assert.deepEqual(reads, ['a.ts', 'b.ts'])
+  let lookups = 0
+  const confirmed = { get(number) { lookups++; return store.getSnapshot().confirmed.get(number) } }
+  assert.equal(isTurnConfirmed(fragment, confirmed, full), true)
+  assert.equal(lookups, 1)
+  assert.deepEqual(pendingTurnChanges([full], confirmed)[0].files, [full.files[2]])
+  assert.equal(lookups, 2)
+  assert.deepEqual(reads, ['a.ts', 'b.ts'])
+})
+
+test('file revision caching keeps the legacy hash and distinguishes reused files in another turn', () => {
+  const original = turn(1)
+  const next = { ...original, turn: 2 }
+  const file = original.files[0]
+  const first = fileConfirmationRevision(original, file)
+  assert.equal(first, turnConfirmationRevision(original))
+  const second = fileConfirmationRevision(next, file)
+  assert.equal(second, turnConfirmationRevision(next))
+  assert.notEqual(first, second)
 })
 
 test('corrupt or unavailable storage cannot silently hide rounds; decisions remain usable in memory', () => {

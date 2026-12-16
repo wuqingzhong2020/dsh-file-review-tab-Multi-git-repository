@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { ReviewSessionState, reviewStateKey } from '../src/client/review-session-state.ts'
 import { ReviewCommentStore } from '../src/client/review-comments.ts'
+import { ReviewDiscussionStore } from '../src/client/review-discussions.ts'
+import { ReviewConfirmationStore, parseConfirmations, pendingTurnChanges } from '../src/client/review-confirmations.ts'
 import { deriveSessionChanges, deriveSessionRoots, mergeRecordedTurns, lastTurnChanges } from '../src/client/session-changes.ts'
 import { captureReviewBoundary, durableReviewSeqs, loadReviewHistory } from '../src/client/review-reset.ts'
 
@@ -123,6 +125,119 @@ test('concurrent windows merge independent slices and an old queued writer canno
   assert.equal(JSON.parse(db.getItem(a.key)).slices.comments, emptyComments)
   assert.equal(a.getSnapshot().generation, b.getSnapshot().generation)
 })
+test('two windows can independently confirm and unconfirm files in the same turn', async () => {
+  const db = storage(), mutex = locks()
+  const a = new ReviewSessionState('files', db, mutex), b = new ReviewSessionState('files', db, mutex)
+  await Promise.all([a.initialize(), b.initialize()])
+  const first = new ReviewConfirmationStore(a.sliceStorage('confirmations'))
+  const second = new ReviewConfirmationStore(b.sliceStorage('confirmations'))
+  const turn = { turn: 1, live: false, files: ['a.ts', 'b.ts'].map(path => ({ path, diffs: [] })) }
+  const file = index => ({ ...turn, files: [turn.files[index]] })
+  const pending = () => {
+    const decisions = parseConfirmations(JSON.parse(db.getItem(a.key)).slices.confirmations)
+    return pendingTurnChanges([turn], decisions).flatMap(item => item.files.map(row => row.path))
+  }
+  first.setConfirmed(file(0), true, turn)
+  second.setConfirmed(file(1), true, turn)
+  await Promise.all([a.flush(), b.flush()])
+  assert.deepEqual(pending(), [])
+  a.reload()
+  b.reload()
+  await Promise.resolve()
+  first.setConfirmed(file(0), false, turn)
+  second.setConfirmed(file(1), false, turn)
+  await Promise.all([a.flush(), b.flush()])
+  assert.deepEqual(pending(), ['a.ts', 'b.ts'])
+  assert.deepEqual(JSON.parse(JSON.parse(db.getItem(a.key)).slices.confirmations).confirmed, [])
+})
+
+test('removing the last local file decision preserves a newer confirmation in another window', async () => {
+  const db = storage(), mutex = locks()
+  const a = new ReviewSessionState('last-file', db, mutex)
+  await a.initialize()
+  const first = new ReviewConfirmationStore(a.sliceStorage('confirmations'))
+  const turn = { turn: 1, live: false, files: ['a.ts', 'b.ts'].map(path => ({ path, diffs: [] })) }
+  const file = index => ({ ...turn, files: [turn.files[index]] })
+  first.setConfirmed(file(0), true, turn)
+  await a.flush()
+  const b = new ReviewSessionState('last-file', db, mutex)
+  await b.initialize()
+  const second = new ReviewConfirmationStore(b.sliceStorage('confirmations'))
+  second.setConfirmed(file(1), true, turn)
+  await b.flush()
+  first.setConfirmed(file(0), false, turn)
+  await a.flush()
+  const decisions = parseConfirmations(JSON.parse(db.getItem(a.key)).slices.confirmations)
+  assert.deepEqual(pendingTurnChanges([turn], decisions)[0].files, [turn.files[0]])
+})
+
+test('slice subscriptions ignore unrelated writes but report readiness, errors and resets', async () => {
+  const db = storage(), state = new ReviewSessionState('subscribe', db, locks())
+  const watched = state.sliceStorage('discussions')
+  const events = []
+  watched.subscribe(() => events.push(watched.hasError()))
+  await state.initialize()
+  assert.deepEqual(events, [false])
+  state.sliceStorage('archive').setItem('', '{"open":true,"pages":1}')
+  await state.flush()
+  state.reload()
+  await Promise.resolve()
+  assert.deepEqual(events, [false])
+  db.fail = () => true
+  state.sliceStorage('comments').setItem('', comments)
+  await state.flush()
+  assert.deepEqual(events, [false, true])
+  db.fail = null
+  await state.flush()
+  await state.reset('initial', () => 7)
+  assert.deepEqual(events, [false, true, false, false])
+})
+
+test('interrupted submissions stay uncertain on initialization but live retries stay submitting', async () => {
+  const db = storage(), mutex = locks()
+  const original = new ReviewSessionState('restart', db, mutex)
+  await original.initialize()
+  const id = new ReviewDiscussionStore(original.sliceStorage('discussions')).begin([comment], 'old')
+  await original.flush()
+  const reopened = new ReviewSessionState('restart', db, mutex)
+  const store = new ReviewDiscussionStore(reopened.sliceStorage('discussions'))
+  await reopened.initialize()
+  assert.equal(store.getSnapshot().records[0].state, 'unknown')
+  store.reopen(id, 'new')
+  await reopened.flush()
+  assert.equal(store.getSnapshot().records[0].state, 'submitting')
+})
+
+test('old request updates in another window cannot overwrite a retry or leak its turn', async () => {
+  const db = storage(), mutex = locks()
+  const a = new ReviewSessionState('retry', db, mutex)
+  await a.initialize()
+  const retry = new ReviewDiscussionStore(a.sliceStorage('discussions'))
+  const id = retry.begin([comment], 'old')
+  retry.settle(id, 'unknown')
+  await a.flush()
+  const b = new ReviewSessionState('retry', db, mutex)
+  await b.initialize()
+  const other = new ReviewDiscussionStore(b.sliceStorage('discussions'))
+  const old = [
+    { type: 'turn/start', seq: 1, data: { turn: 1 } },
+    { type: 'user/message', seq: 2, data: { source: { kind: 'user', rpcId: 'old' } } },
+  ]
+  other.reconcile(old)
+  await b.flush()
+  retry.reopen(id, 'new')
+  await a.flush()
+  other.reconcile([...old, { type: 'turn/end', seq: 3, data: { turn: 1, reason: 'error' } }])
+  other.resolve(id, comment.id, true)
+  await b.flush()
+  const record = JSON.parse(JSON.parse(db.getItem(a.key)).slices.discussions).records[0]
+  assert.equal(record.requestId, 'new')
+  assert.equal(record.state, 'submitting')
+  assert.equal(record.turn, undefined)
+  assert.equal(record.userSeq, undefined)
+  assert.deepEqual(record.resolved, [comment.id])
+})
+
 test('shared operation permission blocks reset in another window and stale operations cannot start', async () => {
   const db = storage(), mutex = locks()
   const a = new ReviewSessionState('activity', db, mutex), b = new ReviewSessionState('activity', db, mutex)
@@ -176,8 +291,11 @@ test('first turn base is persisted once and survives reload and repeated reset',
   assert.equal(reopened.getSnapshot().reset.baseHostTurn, null)
 })
 test('durable cursor ignores transient frames and rejects malformed durable identities', () => {
-  assert.deepEqual(durableReviewSeqs([{ type: 'event', event: { seq: 20 } }, { type: 'transient', event: { seq: 21.8 } }]), [20])
-  assert.throws(() => durableReviewSeqs([{ type: 'event', event: { seq: 2.5 } }]))
+  assert.deepEqual(durableReviewSeqs([
+    { type: 'event', event: { seq: 0 } }, { type: 'transient', event: { seq: 0.8 } }, { type: 'event', event: { seq: 1 } },
+  ]), [0, 1])
+  for (const seq of [-1, -0, 2.5, Number.MAX_SAFE_INTEGER + 1])
+    assert.throws(() => durableReviewSeqs([{ type: 'event', event: { seq } }]))
 })
 test('idle capture uses authoritative Inbox, reads latest events and changes no host state', () => {
   const window = { entries: [{ type: 'event', event: { seq: 60 } }], hasMore: false }
@@ -192,10 +310,29 @@ test('idle capture uses authoritative Inbox, reads latest events and changes no 
     nodes: [], turnEnds: new Map(), partial: null, runningCalls: [],
   }) } }) }) }
   assert.equal(captureReviewBoundary(ctx, sessions, 'id'), 60)
+  window.entries = [{ type: 'event', event: { seq: 0 } }]
+  assert.equal(captureReviewBoundary(ctx, sessions, 'id'), 0)
   inbox = { 'next-turn': [{}], 'next-step': [] }
   assert.throws(() => captureReviewBoundary(ctx, sessions, 'id'))
   inbox = undefined
   assert.throws(() => captureReviewBoundary(ctx, sessions, 'id'))
+  state.blank = true
+  window.entries = []
+  assert.throws(() => captureReviewBoundary(ctx, sessions, 'id'))
+})
+test('history coverage requests the actual zero boundary when the oldest page is missing', async () => {
+  let window = { entries: [{ type: 'event', event: { seq: 1 } }], hasMore: true }
+  const binding = { eventSource: { getSnapshot: () => window }, session: {
+    getSnapshot: () => ({ openState: 'open' }),
+    loadThrough: async seq => {
+      assert.equal(seq, 0)
+      window = { entries: [{ type: 'event', event: { seq: 0 } }, ...window.entries], hasMore: false }
+    },
+  } }
+  await loadReviewHistory(binding, 0)
+  window = { entries: [], hasMore: false }
+  binding.session.loadThrough = async () => {}
+  await assert.rejects(loadReviewHistory(binding, 0))
 })
 test('history coverage loads through the reset boundary instead of numbering a late visible window', async () => {
   let window = { entries: [{ type: 'event', event: { seq: 200 } }], hasMore: true }

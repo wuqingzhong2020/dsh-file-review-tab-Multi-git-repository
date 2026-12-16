@@ -368,11 +368,13 @@ Host 相对自身模块定位随包安装的 `docs/USER_GUIDE.md` / `docs/USER_G
 
 ### 8.1 会话审查重置
 
-`review-session-state.ts` 提供每会话的单一权威状态。首次加载在状态锁内迁移旧 comments/discussions/confirmations/archive 键及旧 archive 前缀：先保存并验证新值，再移除旧键。数据损坏或清理失败禁用重置，保留可用数据，不以空数据覆盖损坏记录。四个 store 通过 slice adapter 订阅同一快照；常规保存合并条目及实际变更字段，失败保留内存和待重试写入。
+`FileReviewTab.tsx` 在上一轮、本会话和待确认范围始终允许点击重置。点击时按整个会话的文件改动判断是否有审查历史，不受当前范围和仓库筛选影响。无可重置的改动时只显示提示，保留原数据和轮次编号。
+
+`review-session-state.ts` 提供每会话的单一权威状态。首次加载在状态锁内迁移旧 comments/discussions/confirmations/archive 键及旧 archive 前缀，先保存并验证新值，再移除旧键。数据损坏或清理失败时拒绝写入重置结果，保留可用数据，不以空数据覆盖损坏记录。四个 store 通过 slice adapter 订阅同一快照。常规保存合并条目及实际变更字段，失败保留内存和待重试写入。
 
 重置在共享 activity 锁的独占许可与状态写锁内执行：再次核对 generation 和当前会话空闲状态，以一次 `setItem` 原子写入新的 generation、reset 元数据和四个空 slice，持久化成功后发布。评论发送／重发、输入引用序列化至入轮／中止、文件撤销／重新应用持有共享 activity 许可；重置不等待活动许可，冲突即失败。所有写入重读权威值并按 generation 拒绝旧窗口／旧队列回写。缺少持久化或 Web Locks 时保留普通审查的内存回退，但禁止重置。
 
-`review-reset.ts` 从官方 Session eventSource 中仅取 durable `type=event` 的整数 `event.seq` 最大值，忽略 transient。提交时读取最新 Session、权威 Inbox 的 next-turn/next-step 队列及 Conversation 运行状态，禁止运行中、待提交或历史不明时重置。它不调用修改宿主历史或文件的接口，也不增加 Host 协议。
+`review-reset.ts` 从官方 Session eventSource 中取持久事件（`type=event`）的最大 `event.seq`，忽略 transient。有效序号为从 0 开始的安全整数。确认时读取最新 Session、权威 Inbox 的 next-turn/next-step 队列及 Conversation 运行状态，禁止运行中、待提交或历史不明时重置。它不调用修改宿主历史或文件的接口，也不增加 Host 协议。
 
 `session-changes.ts` 在聚合前排除 seq 不超过水位的 accepted 节点；补录数据按通过该水位的 rootCallId 过滤，保持原始 before/after 和宿主轮次身份。`use-file-review-conversation.ts` 通过 `loadThrough(boundarySeq)` 补齐覆盖水位的官方连续窗口，等待所有相关补录结果后只持久化一次首个有改动的 baseHostTurn。展示编号为 hostTurn − baseHostTurn + 1；评论标签和复制报告使用展示编号，RPC、确认、撤销身份仍使用原始宿主轮次。
 
@@ -396,10 +398,13 @@ Host 相对自身模块定位随包安装的 `docs/USER_GUIDE.md` / `docs/USER_G
 
 ### 9.2 当前性能策略与限制
 
-- 不可见的侧栏暂停状态巡检；状态检查约 300 ms 防抖，PTC 补录约 200 ms 防抖。
+- 历史加载由会话状态变化驱动。普通会话每次最多补 60 页，页首事件没有前移时停止。重置后只补到重置边界，手动更新可重试。
+- 同一快照的文件改动、补录和上一轮筛选共用按事件序号排列的轮次索引。确认记录按轮解析，按文件比对修订。不同窗口对同一轮不同文件的确认或取消独立合并。
+- 侧栏隐藏时暂停文件状态检查。检查等待 300 ms，每批最多 256 个文件、16 MiB，保留每个文件的完整差异。撤销和重做请求仍按原范围提交。
+- 补录按调用 ID 去重，等待 200 ms，每批最多 4000 个 ID。纯文本更新不触发重复请求。全部批次成功才发布，切换会话或重置时丢弃旧结果。
 - 普通会话主列表保留最近 5 轮及进行中的轮次；归档折叠时不渲染正文，展开每页 10 轮。「待确认」单独每页 10 轮加载，不隐藏到归档折叠区。
-- 会话差异正文通过 IntersectionObserver 懒挂载；角标按快照结构指纹缓存，只统计标准快照主列表中的不同文件，不代表全部归档或 PTC 补录数量。
-- Git 仓库查询分批执行；正文按需加载，每批最多 4 个并发文件请求。
+- 会话差异正文通过 IntersectionObserver 按需挂载。标题与文件行复用同一份差异的增删行数。角标按快照缓存，只统计标准快照主列表中的不同文件。
+- Git 仓库查询分批执行，正文最多同时加载 4 个文件。展开单个文件时仍核对完整变更列表、重命名前后的归属及文件数上限，只读取目标文件的差异和统计。Git 按字面路径匹配文件名。
 - Git 命令超时为 15 秒，输出缓冲上限为 2 MiB；单仓库最多审查 1000 个文件。过大的正文/输出返回说明或错误，不保证无限规模。
 - 未跟踪文件如果是符号链接、二进制、非 UTF-8 或超过 2 MiB，不渲染文本差异。
 - 工程配置最大 1 MiB，最多 512 条仓库记录，配置文件必须是普通文件。

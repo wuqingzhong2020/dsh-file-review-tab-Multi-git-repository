@@ -1,19 +1,15 @@
 import { reviewStateFor } from './review-session-state.ts'
-import { loadReviewHistory, reviewHistoryCovered } from './review-reset.ts'
+import { loadRecordedChanges, loadReviewPages, recordedRootsKey } from './review-history-loader.ts'
+import { reviewHistoryCovered } from './review-reset.ts'
 import { FILE_REVIEW_REMOTE_NAMESPACE } from '../service-names.ts'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
-import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { ConversationSnapshot } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { RecordedResult } from '../change-types.ts'
 import { deriveSessionChanges, deriveSessionRoots, mergeRecordedTurns } from './session-changes.ts'
 import type { FileReviewRemote } from './file-review-model.ts'
-
-/** Backwards pages the tab may load so earlier Turns leave the client's opening window. */
-const HISTORY_PAGE_LIMIT = 60
-/** Poll interval while another reader already holds the shared history loader. */
-const HISTORY_PAGE_WAIT_MS = 50
 
 /** Observable target-neutral Conversation snapshot source (DSH 0.2). */
 interface ConversationSource {
@@ -37,20 +33,30 @@ export function useFileReviewConversation(
   const reviewStore = useMemo(() => reviewStateFor(sessionId), [sessionId])
   const reviewState = useSyncExternalStore(reviewStore.subscribe, reviewStore.getSnapshot, reviewStore.getSnapshot)
   const { reset, generation } = reviewState
-  const binding = sessions.binding?.(sessionId as SessionId)
-  const [coverage, setCoverage] = useState('')
+  // A tab can mount before this session is bound or outlive a reconnect.
+  const subscribeBinding = useCallback(
+    (notify: () => void) => visible ? sessions.retainInfo(sessionId as SessionId).subscribe(notify) : () => {},
+    [visible, sessions, sessionId],
+  )
+  const readBinding = useCallback(() => sessions.binding(sessionId as SessionId), [sessions, sessionId])
+  const binding = useSyncExternalStore(subscribeBinding, readBinding, readBinding)
+  const [coverage, setCoverage] = useState<{ binding: SessionBinding; generation: string }>()
   const [resetError, setResetError] = useState<string | null>(null)
-  const coverageKey = sessionId + ':' + generation
+  const boundarySeq = reset?.boundarySeq
   useEffect(() => {
     setResetError(null)
-    if (!reset || !visible || !binding) return
-    let active = true
-    void loadReviewHistory(binding, reset.boundarySeq).then(() => {
-      if (active) setCoverage(coverageKey)
-    }).catch(cause => { if (active) setResetError(String(cause)) })
-    return () => { active = false }
-  }, [binding, visible, generation, sessionId])
-  const covered = !reset || (coverage === coverageKey && !!binding && reviewHistoryCovered(binding, reset.boundarySeq))
+    if (!visible || !binding) return
+    const controller = new AbortController()
+    void loadReviewPages(binding, boundarySeq, controller.signal).then(() => {
+      if (!controller.signal.aborted && boundarySeq !== undefined) setCoverage({ binding, generation })
+    }).catch(cause => {
+      // Ordinary pages remain usable after a failure. A reset needs verified coverage.
+      if (!controller.signal.aborted && boundarySeq !== undefined) setResetError(String(cause))
+    })
+    return () => controller.abort()
+  }, [binding, visible, generation, boundarySeq, tick])
+  const covered = !reset || (!!binding && coverage?.binding === binding && coverage.generation === generation
+    && reviewHistoryCovered(binding, reset.boundarySeq))
   // Live target-neutral Conversation projection for THIS session. DSH 0.2
   // keeps Chat-owned transcript state under the `chat` entry of `views`.
   const uiConversation = (ctx as unknown as { get(name: string): unknown }).get(
@@ -75,83 +81,41 @@ export function useFileReviewConversation(
   }, [conversationSource, visible])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot)
 
-  // A client opens a Session with roughly the newest two Turns; everything
-  // earlier lives outside the event window until some reader asks for it. The
-  // review tab audits the whole session, so page the window back while it is
-  // visible — each page is Turn-aligned and the shared window updates in place,
-  // which also feeds the Chat view. The page budget keeps a very long session
-  // from loading without bound.
-  useEffect(() => {
-    if (!visible) return
-    const target = sessions.binding?.(sessionId as SessionId)
-    if (target === undefined) return
-    let active = true
-    const pump = async (): Promise<void> => {
-      for (let pages = 0; pages < HISTORY_PAGE_LIMIT && active;) {
-        if (target.eventSource.getSnapshot().hasMore !== true) return
-        const state = target.session.getSnapshot()
-        // Wait for the opening page (or another reader) instead of spending the
-        // page budget on a loader that cannot publish yet.
-        if (state.openState !== 'open' || state.loadingOlder) {
-          await new Promise(resolve => { window.setTimeout(resolve, HISTORY_PAGE_WAIT_MS) })
-          continue
-        }
-        await target.session.loadOlder()
-        pages += 1
-      }
-    }
-    void pump().catch(() => {
-      // A failed page keeps the history already loaded; the tab shows what it has.
-    })
-    return () => { active = false }
-  }, [sessions, sessionId, visible])
-
-  // Code Mode (run_code) roots and their Host-recorded mutations: nested
-  // dispatches carry no reuseable views, so each root's file changes are
-  // fetched async and merged into the snapshot-derived turns below. The
-  // fetch re-arms on the root set (a new run_code turn) or a manual refresh.
-  const roots = useMemo(() => (snapshot === null ? [] : deriveSessionRoots(snapshot, reset)), [snapshot, reset?.boundarySeq, generation])
-  const rootsKey = useMemo(() => roots.map(root => root.rootCallId).join('|'), [roots])
+  // Text streaming changes snapshot identity without changing the Host request.
+  const roots = useMemo(() => (snapshot === null ? [] : deriveSessionRoots(snapshot, reset)), [snapshot, boundarySeq, generation])
+  const rootsKey = useMemo(() => recordedRootsKey(roots), [roots])
   const [recorded, setRecorded] = useState<{
-    sessionId: string
+    binding: SessionBinding
     generation: string
     rootsKey: string
     result: RecordedResult
   } | null>(null)
   useEffect(() => {
-    if (!visible || roots.length === 0) return
-    let active = true
+    if (!visible || !binding || !rootsKey) return
+    const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      const scope = sessions.scope(sessionId as SessionId)
-      const remote = scope?.get(FILE_REVIEW_REMOTE_NAMESPACE) as FileReviewRemote | undefined
-      if (scope === undefined || remote === undefined) {
-        active = false
-        return
-      }
-      remote
-        .recorded({ rootCallIds: roots.map(root => root.rootCallId) })
+      const remote = binding.ctx.get(FILE_REVIEW_REMOTE_NAMESPACE) as FileReviewRemote | undefined
+      if (!remote) return
+      void loadRecordedChanges(remote, JSON.parse(rootsKey) as string[], controller.signal)
         .then(result => {
-          if (!result.ok || !active) return
-          setRecorded({ sessionId, generation, rootsKey, result: result.value })
+          if (result && !controller.signal.aborted) setRecorded({ binding, generation, rootsKey, result })
         })
         .catch(() => {
-          // Transient fetch failure: keep the previous record; the next
-          // snapshot / refresh round retries.
+          // Keep the previous complete result. Refresh, reopening or new roots retry.
         })
     }, 200)
     return () => {
-      active = false
+      controller.abort()
       window.clearTimeout(timer)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, rootsKey, tick, sessions, sessionId, snapshot, generation])
+  }, [visible, rootsKey, tick, binding, generation])
 
-  const currentRecords = recorded?.sessionId === sessionId && recorded.generation === generation && recorded.rootsKey === rootsKey ? recorded : null
+  const currentRecords = recorded && recorded.binding === binding && recorded.generation === generation && recorded.rootsKey === rootsKey ? recorded : null
   const merged = useMemo(
     () => mergeRecordedTurns(deriveSessionChanges(snapshot, reset, generation), roots, currentRecords?.result.mutations ?? []),
     [snapshot, roots, currentRecords, reset?.boundarySeq, generation],
   )
-  const ready = !reviewState.invalid && covered && snapshot !== null && (roots.length === 0 || currentRecords?.rootsKey === rootsKey)
+  const ready = !reviewState.invalid && covered && snapshot !== null && (!rootsKey || currentRecords !== null)
   const firstHostTurn = merged[0]?.turn
   useEffect(() => {
     if (!visible || !ready || !reset || reset.baseHostTurn !== null || firstHostTurn === undefined) return

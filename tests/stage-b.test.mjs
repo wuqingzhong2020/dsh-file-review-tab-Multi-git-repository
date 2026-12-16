@@ -142,6 +142,34 @@ test('external location codecs reject oversized/malformed wire inputs and preser
   assert.equal(codec.parse(hostRequest).side, 'new')
   for (const patch of [{ line: -1 }, { side: 'file' }, { quote: 'x'.repeat(65537) }, { editorPath: 123 }]) assert.equal(codec.safeParse({ ...hostRequest, ...patch }).success, false)
 })
+test('empty discussion lists skip reading the session history', () => {
+  const entries = new Proxy([], { get() { assert.fail('read history without any discussion') } })
+  const records = []
+  assert.equal(reconcileDiscussions(records, entries), records)
+  new ReviewDiscussionStore().reconcile(entries)
+})
+test('retries ignore old turn failures until the new request is admitted', () => {
+  const store = new ReviewDiscussionStore(storage(), 'retry')
+  const id = store.begin([comment], 'request-one')
+  const previous = [
+    event('turn/start', 1, { turn: 1 }), event('user/message', 2, user()),
+    event('turn/end', 3, { turn: 1, reason: { kind: 'error' } }),
+  ]
+  store.reconcile(previous)
+  assert.equal(store.getSnapshot().records[0].state, 'failed')
+  store.reopen(id, 'retry')
+  store.reconcile(previous)
+  const retry = store.getSnapshot().records[0]
+  assert.equal(retry.state, 'submitting')
+  assert.equal(retry.turn, undefined)
+  assert.equal(retry.userSeq, undefined)
+  store.settle(id, 'queued')
+  store.reconcile([...previous, event('turn/start', 4, { turn: 2 }), event('user/message', 5, user('retry'))])
+  const admitted = store.getSnapshot().records[0]
+  assert.equal(admitted.state, 'running')
+  assert.equal(admitted.turn, 2)
+  assert.equal(admitted.userSeq, 5)
+})
 test('discussion responses correlate to the exact admitted request and turn, excluding unrelated later messages', () => {
   const events = [event('turn/start', 1, { turn: 1 }), event('user/message', 2, user('unrelated')), event('assistant/message', 3, answer(1, 'not our answer')), event('turn/end', 4, { turn: 1, reason: { kind: 'success' } }), event('turn/start', 5, { turn: 2 }), event('user/message', 6, user()), event('assistant/message', 7, answer(2, 'our answer')), event('turn/end', 8, { turn: 2, reason: { kind: 'success' } }), event('turn/start', 9, { turn: 3 }), event('user/message', 10, user('other')), event('assistant/message', 11, answer(3, 'later unrelated answer'))]
   const own = reconcileDiscussions([discussion], events)[0]

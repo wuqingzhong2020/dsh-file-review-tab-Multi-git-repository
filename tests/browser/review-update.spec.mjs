@@ -1,5 +1,22 @@
 import { test, expect } from '@playwright/test'
 
+test('session changes inspect replacement hunks but unchanged roots do not refetch on every snapshot', async ({ page }) => {
+  await page.goto('/')
+  const reads = () => page.evaluate(() => window.fixture.reviewReads())
+  await expect.poll(async () => (await reads()).inspectedText).toContain('return validate(input)')
+  const initial = await reads()
+  expect(initial.recorded).toBeGreaterThan(0)
+  await page.evaluate(() => window.fixture.publishSnapshot())
+  await page.evaluate(() => window.fixture.publishSnapshot('updated content'))
+  await expect.poll(async () => (await reads()).inspectedText).toBe('updated content')
+  const updated = await reads()
+  expect(updated.recorded).toBe(initial.recorded)
+  expect(updated.status).toBe(initial.status + 1)
+  await page.locator('#review-surface').getByRole('button', { name: '更新', exact: true }).click()
+  await expect.poll(async () => (await reads()).recorded).toBeGreaterThan(updated.recorded)
+  await expect.poll(async () => (await reads()).status).toBeGreaterThan(updated.status)
+})
+
 for (const lang of ['zh', 'en']) {
   test('update reloads an open Git diff and preserves scope and repository (' + lang + ')', async ({ page }) => {
     const errors = []

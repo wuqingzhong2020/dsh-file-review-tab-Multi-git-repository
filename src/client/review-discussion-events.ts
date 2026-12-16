@@ -130,6 +130,7 @@ export function reconcileDiscussions(
   records: readonly ReviewDiscussion[],
   entries: readonly unknown[],
 ): readonly ReviewDiscussion[] {
+  if (!records.length) return records
   const events = indexDiscussionEvents(entries)
   return records.map(discussion => {
     if (!discussion.requestId) return discussion

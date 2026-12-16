@@ -12,6 +12,7 @@ import type {
 } from '../change-types.ts'
 import { t, type CopyKey } from './locales.ts'
 import { stateKey, type FileReviewRemote, type FlatChange } from './file-review-model.ts'
+import { inspectReviewChanges } from './review-file-status.ts'
 
 interface FileReviewActionState {
   readonly states: ReadonlyMap<string, FileReviewFileState>
@@ -28,9 +29,7 @@ interface FileReviewActionOptions {
   readonly generation: string
   readonly visible: boolean
   readonly isGitMode: boolean
-  readonly flat: readonly FlatChange[]
   readonly inspectable: readonly FlatChange[]
-  readonly flatKey: string
   readonly tick: number
   readonly showNotice: (tone: 'success' | 'error', key: CopyKey, details?: string) => void
   readonly state: FileReviewActionState
@@ -43,9 +42,7 @@ export function useFileReviewActions({
   generation,
   visible,
   isGitMode,
-  flat,
   inspectable,
-  flatKey,
   tick,
   showNotice,
   state,
@@ -75,45 +72,30 @@ export function useFileReviewActions({
   // Host-side state inspection: which recorded changes are still applied,
   // already undone, or in conflict. Paused while the tab is not visible.
   useEffect(() => {
-    if (!visible || isGitMode || flat.length === 0) {
+    if (!visible || isGitMode || inspectable.length === 0) {
       setStatusPending(false)
       return
     }
-    let active = true
+    const controller = new AbortController()
+    const { signal } = controller
     setStatusPending(true)
-    // Debounce trailing-edge: streaming turns keep bumping flatKey per hunk;
-    // only one host round-trip survives a 300ms quiet window.
+    // Wait for a quiet window before sending the latest hunks.
     const timer = window.setTimeout(() => {
-      const request: FileReviewRequest = {
-        action: 'undo',
-        files: inspectable.map(item => ({ path: item.path, diffs: item.diffs })),
-      }
-      invoke('status', request)
-        .then(result => {
-          if (!active) return
-          setStates(() => {
-            const next = new Map<string, FileReviewFileState>()
-            inspectable.forEach((item, index) => {
-              const file = result.files[index]
-              if (file !== undefined) next.set(stateKey(item.turn, item.path), file.state)
-            })
-            return next
-          })
-        })
+      inspectReviewChanges(inspectable, request => invoke('status', request), signal)
+        .then(next => { if (!signal.aborted) setStates(next) })
         .catch(() => {
           // Transient inspection failure: the buttons stay usable — apply runs
           // the same Host-side checks again before touching disk.
         })
         .finally(() => {
-          if (active) setStatusPending(false)
+          if (!signal.aborted) setStatusPending(false)
         })
     }, 300)
     return () => {
-      active = false
+      controller.abort()
       window.clearTimeout(timer)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, isGitMode, flatKey, tick, invoke])
+  }, [visible, isGitMode, inspectable, tick, invoke, setStates, setStatusPending])
 
   const mergeResultStates = useCallback(
     (items: readonly FlatChange[], result: FileReviewResult) => {

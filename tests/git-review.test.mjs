@@ -1,10 +1,12 @@
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import fs, { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, relative, sep } from 'node:path'
 import { gitReview, gitReviewDiff, parseGitNames } from '../src/git-review.ts'
+import { applyGitNumstat } from '../src/git-review-parser.ts'
 import { FileReviewService } from '../lib/index.js'
 import { previewProject, resolveManagedWorkspace } from 'dsh-multi-git-repo-manager'
 
@@ -58,6 +60,65 @@ test('a combined diff is empty when staged and unstaged changes cancel each othe
   assert.equal((await review(root, 'uncommitted')).files.length, 0)
   assert.equal((await review(root, 'staged')).files.length, 1)
   assert.equal((await review(root, 'unstaged')).files.length, 1)
+})
+
+test('a lazy diff reads only the selected worktree file, including before the first commit', async t => {
+  const fixtureFiles = new Set()
+  const reads = []
+  const original = fs.readFile
+  const spy = t.mock.method(fs, 'readFile', (name, ...args) => {
+    if (fixtureFiles.has(name)) reads.push(name)
+    return original(name, ...args)
+  })
+  syncBuiltinESMExports()
+  t.after(() => { spy.mock.restore(); syncBuiltinESMExports() })
+  for (const unborn of [false, true]) {
+    const root = await repo(unborn)
+    await writeFile(join(root, 'file.txt'), 'staged\n')
+    command(root, 'add', 'file.txt')
+    const diskFiles = new Map([
+      ['file.txt', 'working\n'], ['extra.txt', 'one\ntwo'], ['empty.txt', ''], ['binary.bin', Buffer.from([0, 2])],
+    ])
+    for (const [name, data] of diskFiles) {
+      fixtureFiles.add(join(root, name))
+      await writeFile(join(root, name), data)
+    }
+    const summary = (await review(root, 'uncommitted')).files
+    assert.deepEqual(summary.map(file => [file.path, file.added, file.binary]), [
+      ['binary.bin', 0, true], ['empty.txt', 0, false], ['extra.txt', 2, false], ['file.txt', 1, false],
+    ])
+    reads.length = 0
+    assert.equal(text(await detail(root, 'uncommitted', 'file.txt'), 'newText'), 'working\n')
+    assert.deepEqual(reads, unborn ? [join(root, 'file.txt')] : [])
+    reads.length = 0
+    assert.equal(text(await detail(root, 'uncommitted', 'extra.txt'), 'newText'), 'one\ntwo')
+    assert.deepEqual(reads, [join(root, 'extra.txt')])
+    reads.length = 0
+    const binary = await detail(root, 'uncommitted', 'binary.bin')
+    assert.equal(binary.binary, true)
+    assert.match(binary.note, /Binary/)
+    assert.deepEqual(reads, [join(root, 'binary.bin')])
+  }
+})
+
+test('a filename with brackets selects only that literal file and text can mention binary patches', async () => {
+  const root = await repo()
+  for (const name of ['[ab].txt', 'a.txt']) await writeFile(join(root, name), name + '\n')
+  command(root, 'add', '.')
+  await writeFile(join(root, '[ab].txt'), 'Binary files and GIT binary patch\n')
+  await writeFile(join(root, 'a.txt'), 'different file\n')
+  const diff = await detail(root, 'unstaged', '[ab].txt')
+  assert.equal(text(diff, 'oldText'), '[ab].txt\n')
+  assert.equal(text(diff, 'newText'), 'Binary files and GIT binary patch\n')
+  assert.equal(diff.binary, false)
+})
+
+test('detail requests still enforce the full review file limit before selecting one file', async () => {
+  const root = await repo()
+  const blob = command(root, 'rev-parse', 'HEAD:file.txt').trim()
+  const input = Array.from({ length: 1001 }, (_, n) => '100644 ' + blob + '\titem-' + n + '.txt\n').join('')
+  execFileSync('git', ['-C', root, 'update-index', '--index-info'], { input, windowsHide: true })
+  await assert.rejects(detail(root, 'staged', 'item-0.txt'), /exceeds 1000 files/)
 })
 
 test('full unchanged context comes from each actual Git comparison, including historical commits', async () => {
@@ -161,6 +222,14 @@ test('zero-delimited Git paths preserve tabs and newlines and rename metadata', 
   const files = parseGitNames('M\0tab\tname\n.txt\0R100\0old.txt\0new.txt\0', 'root')
   assert.equal(files[0].path, 'tab\tname\n.txt'); assert.equal(files[1].oldPath, 'old.txt'); assert.equal(files[1].path, 'new.txt')
   assert.deepEqual(parseGitNames('U\0conflict.txt\0M\0conflict.txt\0', 'root').map(file => file.status), ['U'])
+})
+
+test('name-status and numstat keep input order, conflicts, binary markers and renamed paths', () => {
+  const files = parseGitNames('M\0same\0R100\0old\0new\tname\0U\0same\0A\0image\0', 'root')
+  applyGitNumstat('-\t-\timage\0' + '3\t1\t\0old\0new\tname\0' + '2\t4\tsame\0', files)
+  assert.deepEqual(files.map(file => [file.path, file.status, file.added, file.removed, file.binary]), [
+    ['same', 'U', 2, 4, false], ['new\tname', 'R', 3, 1, false], ['image', 'A', 0, 0, true],
+  ])
 })
 
 

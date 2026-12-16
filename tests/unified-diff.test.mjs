@@ -12,6 +12,20 @@ const diff = { path: 'file.ts', oldStart: 1, newStart: 1, oldText: old.join('\n'
 const gaps = hunk => hunk.rows.filter(row => row.kind === 'gap')
 const lines = (hunk, expansion) => visibleHunkRows(hunk, expansion).filter(row => row.kind !== 'gap')
 
+test('file, turn and header totals reuse immutable diff counts without confusing same-path edits', () => {
+  let reads = 0
+  const recorded = Object.freeze({ path: 'same.txt', get oldText() { reads++; return 'a\nb\n' }, newText: 'b\nc\nd\n' })
+  const created = Object.freeze({ path: 'same.txt', oldText: null, newText: 'x\ny\n' })
+  assert.deepEqual(summarizeDiffs([recorded]), { added: 2, removed: 1 })
+  const initial = reads
+  assert.deepEqual(summarizeDiffs([created, recorded]), { added: 4, removed: 1 })
+  assert.equal(reads, initial)
+  const [hunk] = buildUnifiedHunks([recorded], 3)
+  assert.equal(hunk.added, 2)
+  assert.equal(hunk.removed, 1)
+  assert.deepEqual(summarizeDiffs([{ ...created, newText: '' }]), { added: 0, removed: 0 })
+})
+
 test('leading expansion reveals twenty lines next to the change, rather than from the top of the file', () => {
   const hunk = buildUnifiedHunks([diff], 3)[0]; const gap = gaps(hunk).find(row => row.position === 'leading')
   const shown = new Map(); const before = lines(hunk, shown)

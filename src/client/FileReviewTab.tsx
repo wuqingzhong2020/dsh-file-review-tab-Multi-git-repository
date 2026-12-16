@@ -41,6 +41,7 @@ import { useFileReviewConversation } from './use-file-review-conversation.ts'
 import { useFileReviewArchive } from './use-file-review-archive.ts'
 import { useFileReviewDeepLink } from './use-file-review-deep-link.ts'
 import { useFileReviewActions } from './use-file-review-actions.ts'
+import { sameReviewChanges } from './review-file-status.ts'
 import css from './FileReviewTab.module.css'
 
 const SUCCESS_NOTICE_DURATION = 3000
@@ -171,12 +172,6 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     previousGeneration.current = reviewState.generation
   }, [sessionId, reviewState.generation])
   useEffect(() => { if (!visible) setResetDialog(null) }, [visible])
-  let resetUnavailable: string | null = null
-  try {
-    if (!ready) resetUnavailable = t('reviewResetNotReady')
-    else if (!reviewStore.canReset()) resetUnavailable = reviewState.error ?? t('reviewResetStorage')
-    else captureReviewBoundary(ctx, sessions, sessionId)
-  } catch (cause) { resetUnavailable = cause instanceof Error ? cause.message : String(cause) }
   const repositories = workspace?.repositories ?? []
   const targets = workspace?.targets ?? []
   const ownership = useTargetOwnership(sessions, sessionId, cwd, visible, workspace, turns)
@@ -184,6 +179,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     if (!isGitMode) lastSessionMode.current = reviewMode
     else if (directorySelection) setReviewMode(lastSessionMode.current)
   }, [reviewMode, isGitMode, directorySelection])
+  const turnsByNumber = useMemo(() => new Map(turns.map(turn => [turn.turn, turn])), [turns])
   const scopeTurns = useMemo(
     () => scopeBehavior.select({ snapshot, turns, confirmed: confirmationSnapshot.confirmed }),
     [snapshot, turns, scopeBehavior, confirmationSnapshot.confirmed],
@@ -210,25 +206,18 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     setArchiveOpen,
     setArchivePages,
   } = useFileReviewArchive(sessionId, filteredTurns, reviewMode, pendingPages)
-  const flat = useMemo<FlatChange[]>(
-    () =>
-      renderedTurns.flatMap(turn =>
-        turn.files.map(file => ({
-          turn: turn.turn,
-          path: file.path,
-          diffs: file.diffs,
-          ...(file.deleted === true ? { deleted: true as const } : {}),
-        })),
-      ),
-    [renderedTurns],
-  )
+  // Streaming text publishes new snapshots. Keep the last committed rows when their
+  // actual inspection inputs are unchanged, without serializing the diff text.
+  const previousRows = useRef<readonly FlatChange[]>([])
+  const flat = useMemo(() => {
+    const rows = renderedTurns.flatMap(turn => turn.files.map(file => ({
+      turn: turn.turn, path: file.path, diffs: file.diffs,
+      ...(file.deleted ? { deleted: true as const } : {}),
+    })))
+    return sameReviewChanges(previousRows.current, rows) ? previousRows.current : rows
+  }, [renderedTurns])
+  useEffect(() => { previousRows.current = flat }, [flat])
   const inspectable = useMemo(() => flat.filter(item => item.deleted !== true), [flat])
-  // Stable content key: the inspect effect re-fires only when the change SET
-  // changes, not on every token-flush snapshot identity bump.
-  const flatKey = useMemo(
-    () => flat.map(item => `${item.turn}|${item.path}|${item.diffs.length}`).join(';'),
-    [flat],
-  )
   const showNotice = useCallback((tone: Notice['tone'], key: CopyKey, details?: string) => {
     noticeSeqRef.current += 1
     const seq = noticeSeqRef.current
@@ -241,6 +230,16 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     )
     setNotice({ seq, tone, key, details })
   }, [])
+
+  function openResetDialog() {
+    // Reset covers the entire session, even when the selected scope or repository is empty.
+    if (turns.length === 0) {
+      if (ready) showNotice('success', 'reviewResetEmpty')
+      else showNotice('error', 'reviewResetNotReady', reviewState.error ?? undefined)
+      return
+    }
+    setResetDialog({ generation: reviewState.generation })
+  }
 
   const onMissingTarget = useCallback(() => {
     showNotice('error', 'sidebarTargetMissing')
@@ -258,7 +257,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     },
     meta,
     expanded,
-    flatKey,
+    rows: flat,
     setReviewMode,
     setRepositoryFilter,
     setArchiveOpen,
@@ -267,8 +266,6 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     setCollapsedRepositories,
     onMissing: onMissingTarget,
   })
-
-
 
   useEffect(
     () => () => {
@@ -283,9 +280,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     generation: reviewState.generation,
     visible,
     isGitMode,
-    flat,
     inspectable,
-    flatKey,
     tick,
     showNotice,
     state: { states, setStates, statusPending, setStatusPending, busyKey, setBusyKey },
@@ -310,7 +305,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
       try { openFile(absolute) }
       catch (error) { showNotice('error', 'sidebarOpenFailed', error instanceof Error ? error.message : undefined) }
     },
-    [openFile, cwd, showNotice, workspace, ownership.owners],
+    [openFile, cwd, showNotice, ownership.owners],
   )
 
   const totalStats = useMemo(
@@ -341,7 +336,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
     <FileReviewTurn
       key={turn.turn}
       turn={turn}
-      fullTurn={turns.find(item => item.turn === turn.turn) ?? turn}
+      fullTurn={turnsByNumber.get(turn.turn) ?? turn}
       view={turnView}
     />
   )
@@ -385,10 +380,7 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
           {t('userGuide')}
         </button>
         {!isGitMode && flat.length > 0 && <FileReviewStats stats={totalStats} />}
-        {!isGitMode && <button type="button" className={css.button}
-          disabled={resetUnavailable !== null || resetDialog !== null}
-          title={resetUnavailable ?? t('reviewReset')}
-          onClick={() => setResetDialog({ generation: reviewState.generation })}>
+        {!isGitMode && <button type="button" className={css.button} onClick={openResetDialog}>
           {t('reviewReset')}
         </button>}
         <button
@@ -402,7 +394,8 @@ export function FileReviewTab({ ctx, sessionId, cwd, visible, meta }: FileReview
         </button>
       </header>
       {resetDialog && visible && <ReviewResetDialog onClose={() => setResetDialog(null)} onConfirm={async () => {
-        if (!visible || resetDialog.generation !== reviewStore.getSnapshot().generation) throw new Error(t('reviewResetNotReady'))
+        if (!visible || turns.length === 0 || resetDialog.generation !== reviewStore.getSnapshot().generation)
+          throw new Error(t('reviewResetNotReady'))
         await reviewStore.reset(resetDialog.generation, () => captureReviewBoundary(ctx, sessions, sessionId))
         discardFileReviewSeed(sessionId)
         setResetDialog(null)

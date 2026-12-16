@@ -1,5 +1,12 @@
 /** Shared wire vocabulary for inspecting and toggling one turn's text changes. */
 
+/** Client batching and Host validation must agree on request limits. */
+export const REVIEW_BATCH_FILES = 256
+export const REVIEW_FILE_HUNKS = 4000
+export const REVIEW_HUNK_TEXT_LIMIT = 1024 * 1024
+export const REVIEW_REQUEST_BYTES = 16 * 1024 * 1024
+export const RECORDED_BATCH_SIZE = 4000
+
 /** One validated contextual diff hunk attached to a produced file. */
 export interface ProducedFileDiff {
   readonly path: string

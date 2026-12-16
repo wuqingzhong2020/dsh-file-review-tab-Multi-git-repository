@@ -82,6 +82,20 @@ test('failed program roots still fetch independently accepted nested records', (
   assert.deepEqual(roots, [{ rootCallId: 'failed-program', turn: 1, live: false, seq: 1 }])
 })
 
+test('recorded changes keep interleaved calls in dispatch order and share untouched turns', () => {
+  const untouched = { turn: 1, live: false, files: [{ path: 'first.ts', diffs: [] }] }
+  const edited = { turn: 2, live: false, files: [{ path: 'second.ts', diffs: Object.freeze([]) }] }
+  const roots = ['a', 'b'].map(rootCallId => ({ rootCallId, turn: 2, live: false }))
+  const recorded = ['a', 'b', 'a'].map((rootCallId, index) => ({
+    rootCallId, subCallId: String(index), path: 'second.ts', before: String(index), after: String(index + 1),
+    name: 'edit', complete: true, recordId: randomUUID(),
+  }))
+  const merged = mergeRecordedTurns([untouched, edited], roots, recorded)
+  assert.equal(merged[0], untouched)
+  assert.deepEqual(merged[1].files[0].diffs.map(diff => diff.newText), ['1', '2', '3'])
+  assert.deepEqual(edited.files[0].diffs, [])
+})
+
 function profileFixture({ writable = true, user, base, fail = false } = {}) {
   const local = new DiffViewStore(memory(JSON.stringify({ ...DEFAULT_DIFF_VIEW, layout: 'split', wrap: false, editorPath: 'D:/machine/Code.exe' })))
   const initial = { status: 'ready', value: { reviewSettings: { layout: 'unified', wrap: true, dock: true, adaptive: true, foldMessages: true } }, user, base, writable, revision: 7 }

@@ -49,6 +49,9 @@ function pathValue(value: unknown): string | null {
  * or terminal call. Unknown tools and malformed arguments return null.
  */
 export function callIntent(name: string, argsRaw: unknown): CallIntent | null {
+  // Most history entries are reads. Avoid parsing their sometimes very large payloads.
+  if (name !== 'write' && name !== 'edit' && name !== 'str_replace_editor' && name !== 'bash' && name !== 'pwsh')
+    return null
   const args = parseArgs(argsRaw)
   if (args === null) return null
 

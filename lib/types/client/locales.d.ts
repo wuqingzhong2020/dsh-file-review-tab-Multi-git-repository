@@ -317,6 +317,7 @@ export declare const zh: {
     readonly reviewResetConfirm: "确认重置";
     readonly reviewResetCancel: "取消";
     readonly reviewResetDone: "已重置；新改动从第 1 轮开始";
+    readonly reviewResetEmpty: "本会话没有可重置的文件改动，已保留所有记录。";
     readonly reviewResetBusy: "请等待会话与审查操作结束后再重置";
     readonly reviewResetNotReady: "审查数据尚未就绪，暂时无法重置";
     readonly reviewResetFailed: "重置未完成，原审查状态保留";

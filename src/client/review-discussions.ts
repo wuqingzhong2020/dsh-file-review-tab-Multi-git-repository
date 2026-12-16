@@ -96,9 +96,14 @@ function validateReply(reply: unknown): void {
 }
 
 export function parseReviewDiscussions(raw: string): readonly ReviewDiscussion[] {
+  return readDiscussions(raw)
+}
+
+function readDiscussions(raw: string, previous?: readonly ReviewDiscussion[]): readonly ReviewDiscussion[] {
   const data = asRecord(JSON.parse(raw))
   if (data.version !== 1 || !Array.isArray(data.records)) throw new Error('Invalid discussions')
   const ids = new Set<string>()
+  const uncertain = previous && new Map(previous.filter(item => item.state === 'unknown').map(item => [item.id, item.requestId]))
   return data.records.map(item => {
     const entry = asRecord(item)
     if (
@@ -131,11 +136,13 @@ export function parseReviewDiscussions(raw: string): readonly ReviewDiscussion[]
       throw new Error('Invalid parent discussion')
     if (entry.error !== undefined && typeof entry.error !== 'string')
       throw new Error('Invalid discussion error')
-    // Keep persisted extra fields; in-flight sends reopen as uncertain after a restart.
+    // Initialization and storage notifications must not revive an interrupted send.
+    // A retry has a new request ID and remains live until settled or admitted.
+    const interrupted = entry.state === 'submitting' && (!uncertain || uncertain.get(entry.id) === entry.requestId)
     return {
       ...entry,
       comments,
-      state: entry.state === 'submitting' ? 'unknown' : entry.state,
+      state: interrupted ? 'unknown' : entry.state,
     } as unknown as ReviewDiscussion
   })
 }
@@ -157,10 +164,8 @@ export class ReviewDiscussionStore {
     }
     storage?.subscribe?.(() => {
       try {
-        const records = parseReviewDiscussions(storage.getItem(key) ?? '{"version":1,"records":[]}')
-        // Live in-flight records retain their state; restart normalization is only for construction.
-        const live = JSON.parse(storage.getItem(key) ?? '{"records":[]}').records as ReviewDiscussion[]
-        this.snapshot = { records: records.map((record, i) => ({ ...record, state: live[i]!.state })), storageError: storage.hasError?.() ?? false }
+        const records = readDiscussions(storage.getItem(key) ?? '{"version":1,"records":[]}', this.snapshot.records)
+        this.snapshot = { records, storageError: storage.hasError?.() ?? false }
       } catch { this.snapshot = { ...this.snapshot, storageError: true } }
       for (const listener of this.listeners) listener()
     })
@@ -225,7 +230,10 @@ export class ReviewDiscussionStore {
       this.snapshot.records.map(discussion => {
         if (discussion.id !== id || !isRetryableDiscussionState(discussion.state)) return discussion
         reopened = true
-        return { ...discussion, requestId, state: 'submitting' as const, error: undefined }
+        return {
+          ...discussion, requestId, state: 'submitting' as const, error: undefined,
+          turn: undefined, userSeq: undefined, replies: [], readSeq: 0,
+        }
       }),
     )
     if (!reopened) throw new Error('Review discussion is not retryable')
@@ -256,6 +264,6 @@ export class ReviewDiscussionStore {
 
   reconcile(entries: readonly unknown[]): void {
     const records = reconcileDiscussions(this.snapshot.records, entries)
-    if (JSON.stringify(records) !== JSON.stringify(this.snapshot.records)) this.publish(records)
+    if (records !== this.snapshot.records && JSON.stringify(records) !== JSON.stringify(this.snapshot.records)) this.publish(records)
   }
 }

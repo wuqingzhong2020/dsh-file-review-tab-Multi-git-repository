@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { ARCHIVE_PAGE_TURNS, splitArchivedTurns, type TurnFileChanges } from './session-changes.ts'
 import { currentFileReviewSeed, discardFileReviewSeed, subscribeFileReviewSeed, type FileReviewSeed } from './deep-link.ts'
-import { stateKey, type ReviewMode } from './file-review-model.ts'
+import { stateKey, type FlatChange, type ReviewMode } from './file-review-model.ts'
 
 interface PendingScroll {
   readonly rowKey: string
@@ -19,7 +19,7 @@ interface DeepLinkOptions {
   readonly ready: boolean
   readonly meta: unknown
   readonly expanded: ReadonlySet<string>
-  readonly flatKey: string
+  readonly rows: readonly FlatChange[]
   readonly setReviewMode: Dispatch<SetStateAction<ReviewMode>>
   readonly setRepositoryFilter: Dispatch<SetStateAction<string>>
   readonly setArchiveOpen: Dispatch<SetStateAction<boolean>>
@@ -39,7 +39,7 @@ export function useFileReviewDeepLink({
   resolveFilter,
   meta,
   expanded,
-  flatKey,
+  rows,
   setReviewMode,
   setRepositoryFilter,
   setArchiveOpen,
@@ -52,8 +52,6 @@ export function useFileReviewDeepLink({
   resolveFilterRef.current = resolveFilter
   const turnsRef = useRef(turns)
   turnsRef.current = turns
-  const archivedTurnsRef = useRef(splitArchivedTurns(turns).archived)
-  archivedTurnsRef.current = splitArchivedTurns(turns).archived
 
   // Row and turn refs let single-file and whole-turn links use distinct targets.
   const rowRefs = useRef(new Map<string, HTMLLIElement>())
@@ -67,15 +65,16 @@ export function useFileReviewDeepLink({
   const replayLink = useCallback(
     (paths: readonly string[], targetTurn: number | undefined, nonce?: number) => {
       if (paths.length === 0) return
+      const requested = new Set(paths)
       setReviewMode('session')
       setRepositoryFilter(resolveFilterRef.current?.(paths) ?? '*')
       // Open enough archive pages to mount the target before attempting to scroll.
       const ownerTurn =
         targetTurn !== undefined
           ? turnsRef.current.find(turn => turn.turn === targetTurn)
-          : turnsRef.current.find(turn => turn.files.some(file => paths.includes(file.path)))
+          : turnsRef.current.find(turn => turn.files.some(file => requested.has(file.path)))
       if (ownerTurn !== undefined && ownerTurn.live !== true) {
-        const archivedIndex = archivedTurnsRef.current.findIndex(
+        const archivedIndex = splitArchivedTurns(turnsRef.current).archived.findIndex(
           turn => turn.turn === ownerTurn.turn,
         )
         if (archivedIndex !== -1) {
@@ -88,12 +87,16 @@ export function useFileReviewDeepLink({
       // With a turn anchor only THAT turn's rows expand — a path that recurs in
       // other turns stays collapsed there; without one, every occurrence expands
       // (legacy meta shape).
-      const matches = (item: { turn: number; path: string }): boolean =>
-        paths.includes(item.path) && (targetTurn === undefined || item.turn === targetTurn)
-      const allFiles = turnsRef.current.flatMap(turn =>
-        turn.files.map(file => ({ turn: turn.turn, path: file.path })),
-      )
-      const linkedTurns = new Set(allFiles.filter(matches).map(item => item.turn))
+      const linkedTurns = new Set<number>()
+      const rowKeys: string[] = []
+      for (const turn of turnsRef.current) {
+        if (targetTurn !== undefined && turn.turn !== targetTurn) continue
+        for (const file of turn.files) {
+          if (!requested.has(file.path)) continue
+          linkedTurns.add(turn.turn)
+          rowKeys.push(stateKey(turn.turn, file.path))
+        }
+      }
       setCollapsedRepositories(
         current =>
           new Set(
@@ -105,12 +108,10 @@ export function useFileReviewDeepLink({
       )
       setExpanded(current => {
         const next = new Set(current)
-        for (const item of allFiles) {
-          if (matches(item)) next.add(stateKey(item.turn, item.path))
-        }
+        for (const key of rowKeys) next.add(key)
         return next
       })
-      const first = allFiles.find(item => matches(item))
+      const first = rowKeys[0]
       // Multi-path links (the 审查 button) target the turn group so the whole
       // review leads the viewport; single-path links (a file chip) target that
       // file's row. An unmatched link leaves nothing pending.
@@ -118,8 +119,8 @@ export function useFileReviewDeepLink({
         first === undefined
           ? null
           : {
-              rowKey: stateKey(first.turn, first.path),
-              turn: paths.length > 1 ? first.turn : null,
+              rowKey: first,
+              turn: paths.length > 1 ? ownerTurn?.turn ?? null : null,
               ...(nonce !== undefined ? { nonce } : {}),
             }
     },
@@ -185,8 +186,7 @@ export function useFileReviewDeepLink({
     if (pending.nonce !== undefined) discardFileReviewSeed(sessionId, pending.nonce)
     const timer = window.setTimeout(scroll, 150)
     return () => window.clearTimeout(timer)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, expanded, meta, flatKey, seed, sessionId, generation])
+  }, [visible, expanded, meta, rows, seed, sessionId, generation])
 
   return { rowRefs, turnRefs, bodyRef }
 }

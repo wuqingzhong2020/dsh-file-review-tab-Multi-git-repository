@@ -41,8 +41,12 @@ export interface TurnFileChanges {
 interface FileAccumulator {
   note?: string
   diffs: ProducedFileDiff[]
-  reviewDiffs?: ProducedFileDiff[]
+  reviewDiffs?: readonly ProducedFileDiff[]
   deleted?: true
+}
+
+function turnFiles(files: ReadonlyMap<string, FileAccumulator>): SessionFileChange[] {
+  return Array.from(files, ([path, file]) => ({ path, ...file }))
 }
 
 /** One mutation extracted from a settled tool block. */
@@ -124,26 +128,45 @@ function collectChanges(block: ToolCallBlock, out: BlockChange[]): void {
  * belongs to the live turn (the in-flight `partial` / running call's turn,
  * or the next turn number when nothing live is observable).
  */
-function turnAttribution(snapshot: ConversationSnapshot): (seq: number) => { turn: number; live: boolean } {
+function buildTurnIndex(snapshot: ConversationSnapshot) {
   const view = normalizeSnapshot(snapshot)
   const ends = [...(view?.turnEnds.entries() ?? [])].sort((a, b) => a[1] - b[1])
-  const liveTurn = view?.partial?.turn
-    ?? view?.runningCalls[0]?.turn
-    ?? ((ends.at(-1)?.[0] ?? 0) + 1)
-  return (seq: number) => {
-    for (const [turn, endSeq] of ends) {
-      if (endSeq >= seq) return { turn, live: false }
+  const active = view?.partial?.turn ?? view?.runningCalls[0]?.turn
+  const completed = ends.at(-1)?.[0]
+  return {
+    nodes: (view?.nodes ?? []) as readonly ToolResultNode[],
+    latest: active ?? completed,
+    attribute(seq: number) {
+      // Lower bound by end seq also works for replayed nodes arriving out of order.
+      let low = 0
+      let high = ends.length
+      while (low < high) {
+        const mid = Math.floor((low + high) / 2)
+        if (ends[mid]![1] < seq) low = mid + 1
+        else high = mid
+      }
+      const end = ends[low]
+      return end ? { turn: end[0], live: false } : { turn: active ?? (completed ?? 0) + 1, live: true }
     }
-    return { turn: liveTurn, live: true }
   }
+}
+
+// The badge, recorder and Last turn filter read the same immutable snapshot.
+const turnIndexes = new WeakMap<ConversationSnapshot, ReturnType<typeof buildTurnIndex>>()
+function turnIndex(snapshot: ConversationSnapshot) {
+  let index = turnIndexes.get(snapshot)
+  if (!index) {
+    index = buildTurnIndex(snapshot)
+    turnIndexes.set(snapshot, index)
+  }
+  return index
 }
 
 /** Derive one session's per-turn produced-file changes (uncached core). */
 function derive(snapshot: ConversationSnapshot, boundarySeq = -1): TurnFileChanges[] {
-  const attribute = turnAttribution(snapshot)
+  const { nodes, attribute } = turnIndex(snapshot)
   const byTurn = new Map<number, { live: boolean; files: Map<string, FileAccumulator> }>()
-  const view = normalizeSnapshot(snapshot)
-  for (const node of (view?.nodes ?? []) as readonly ToolResultNode[]) {
+  for (const node of nodes) {
     if (node.kind !== 'tool-result' || node.isError || node.seq <= boundarySeq) continue
     const changes: BlockChange[] = []
     collectChanges(node, changes)
@@ -170,16 +193,7 @@ function derive(snapshot: ConversationSnapshot, boundarySeq = -1): TurnFileChang
   }
   return [...byTurn.entries()]
     .sort((a, b) => a[0] - b[0])
-    .map(([turn, group]) => ({
-      turn,
-      live: group.live,
-      files: [...group.files.entries()].map(([path, own]) => ({
-        path,
-        diffs: own.diffs,
-        ...(own.note ? { note: own.note } : {}),
-        ...(own.deleted === true ? { deleted: true as const } : {}),
-      })),
-    }))
+    .map(([turn, group]) => ({ turn, live: group.live, files: turnFiles(group.files) }))
 }
 
 /**
@@ -202,9 +216,7 @@ export function deriveSessionChanges(snapshot: ConversationSnapshot | null, rese
 
 /** Latest actual conversation turn, including a turn that changed no files. */
 export function lastTurnChanges(snapshot: ConversationSnapshot | null, turns: readonly TurnFileChanges[]): readonly TurnFileChanges[] {
-  const view = normalizeSnapshot(snapshot)
-  const completed = [...(view?.turnEnds.entries() ?? [])].sort((a, b) => a[1] - b[1]).at(-1)?.[0]
-  const latest = view?.partial?.turn ?? view?.runningCalls[0]?.turn ?? completed ?? turns.at(-1)?.turn
+  const latest = (snapshot && turnIndex(snapshot).latest) ?? turns.at(-1)?.turn
   return turns.filter(turn => turn.turn === latest)
 }
 
@@ -224,10 +236,9 @@ export interface SessionRoot {
 
 /** Settled roots include failed programs whose nested calls were accepted before failure. */
 export function deriveSessionRoots(snapshot: ConversationSnapshot, reset?: { boundarySeq: number } | null): SessionRoot[] {
-  const attribute = turnAttribution(snapshot)
+  const { nodes, attribute } = turnIndex(snapshot)
   const roots: SessionRoot[] = []
-  const view = normalizeSnapshot(snapshot)
-  for (const node of (view?.nodes ?? []) as readonly ToolResultNode[]) {
+  for (const node of nodes) {
     if (node.kind !== 'tool-result' || node.seq <= (reset?.boundarySeq ?? -1)) continue
     const { turn, live } = attribute(node.seq)
     roots.push({ turn, live, rootCallId: node.callId, seq: node.seq })
@@ -250,58 +261,29 @@ export function mergeRecordedTurns(
   recorded: readonly RecordedMutation[],
 ): readonly TurnFileChanges[] {
   if (recorded.length === 0 || roots.length === 0) return turns
-  const rootTurns = new Map<string, { turn: number; live: boolean }>()
-  for (const root of roots) rootTurns.set(root.rootCallId, { turn: root.turn, live: root.live })
-  const byRoot = new Map<string, RecordedMutation[]>()
-  for (const mutation of recorded) {
-    const list = byRoot.get(mutation.rootCallId)
-    if (list === undefined) byRoot.set(mutation.rootCallId, [mutation])
-    else list.push(mutation)
-  }
-  let matched = false
-  for (const root of roots) {
-    if (byRoot.has(root.rootCallId)) { matched = true; break }
-  }
-  if (!matched) return turns
-
+  const rootTurns = new Map(roots.map(root => [root.rootCallId, root]))
+  const result = new Map(turns.map(turn => [turn.turn, turn]))
+  // Copy only affected turns. Keep the Host's dispatch order across interleaved roots.
   const groups = new Map<number, { live: boolean; files: Map<string, FileAccumulator> }>()
-  for (const turn of turns) {
-    const files = new Map<string, FileAccumulator>()
-    for (const file of turn.files) {
-      files.set(file.path, {
-        diffs: [...file.diffs],
-        ...(file.note ? { note: file.note } : {}),
-        ...(file.reviewDiffs ? { reviewDiffs: [...file.reviewDiffs] } : {}),
-        ...(file.deleted === true ? { deleted: true as const } : {}),
-      })
-    }
-    groups.set(turn.turn, { live: turn.live, files })
-  }
-  // Replace only fragments from the same accepted call. Uncaptured edits remain
-  // visible, and a mixed sequence is conservatively rejected by Host undo.
-  for (const [rootCallId, mutations] of byRoot) {
-    const owner = rootTurns.get(rootCallId)
+  for (const mutation of recorded) {
+    const owner = rootTurns.get(mutation.rootCallId)
     if (owner === undefined) continue
     let group = groups.get(owner.turn)
     if (group === undefined) {
-      group = { live: owner.live, files: new Map() }
+      const original = result.get(owner.turn)
+      group = { live: original?.live ?? owner.live, files: new Map() }
+      for (const { path, diffs, ...rest } of original?.files ?? []) {
+        group.files.set(path, { ...rest, diffs: [...diffs] })
+      }
       groups.set(owner.turn, group)
     }
-    for (const mutation of mutations) mergeRecordedMutation(group.files, mutation)
+    mergeRecordedMutation(group.files, mutation)
   }
-  return [...groups.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([turn, group]) => ({
-      turn,
-      live: group.live,
-      files: [...group.files.entries()].map(([path, own]) => ({
-        path,
-        diffs: own.diffs,
-        ...(own.note ? { note: own.note } : {}),
-        ...(own.reviewDiffs ? { reviewDiffs: own.reviewDiffs } : {}),
-        ...(own.deleted === true ? { deleted: true as const } : {}),
-      })),
-    }))
+  if (!groups.size) return turns
+  for (const [turn, group] of groups) {
+    if (group.files.size) result.set(turn, { turn, live: group.live, files: turnFiles(group.files) })
+  }
+  return [...result.values()].sort((left, right) => left.turn - right.turn)
 }
 
 /** Replace only the matching call's fragments, retaining uncaptured same-path changes. */

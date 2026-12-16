@@ -29,7 +29,10 @@ export function useReviewDiscussionEvents(
       unsubscribe?.()
       source = next
       if (!next) return
-      const sync = () => store.reconcile(next.getSnapshot().entries)
+      const sync = () => {
+        // The host materializes its entire event window on first access to entries.
+        if (store.getSnapshot().records.length) store.reconcile(next.getSnapshot().entries)
+      }
       unsubscribe = next.subscribe(sync)
       sync()
     }
